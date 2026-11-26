@@ -1,0 +1,21 @@
+node_modules/
+# Written by the Supabase CLI when the project is linked: the project ref and pooler URL.
+supabase/.temp/
+supabase/.branches/
+
+# Environment files. Secrets never go in the repo, they live in Supabase's secrets.
+.env
+.env.*
+!.env.example
+
+*.log
+coverage/
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# Claude Code: project notes and local settings.
+CLAUDE.md
+CLAUDE.local.md
+.claude/
+.mcp.json

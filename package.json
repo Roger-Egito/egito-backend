@@ -1,13 +1,22 @@
 {
-  "name": "@wander/supabase",
+  "name": "egito-backend",
   "private": true,
   "type": "module",
-  "description": "The Supabase database: migrations (tables, Row Level Security, policies) and their tests.",
+  "description": "The Supabase backend shared by Wander and the portfolio admin: migrations, their tests, and Edge Functions.",
   "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit -p tsconfig.json && deno check --config supabase/functions/portfolio/deno.json supabase/functions/portfolio/index.ts",
     "push": "supabase db push --remote"
   },
   "devDependencies": {
     "@electric-sql/pglite": "0.5.17",
-    "supabase": "3.2.0"
+    "@types/node": "^24.0.0",
+    "deno": "2.9.6",
+    "supabase": "3.2.0",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.1"
+  },
+  "engines": {
+    "node": ">=24"
   }
 }

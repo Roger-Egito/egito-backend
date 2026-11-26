@@ -1,0 +1,98 @@
+/**
+ * The portfolio admin panel's server side. The panel calls it with the signed-in person's
+ * session, as POST { action, ...arguments }:
+ *   content    the files the panel edits, from draft if it exists, else main
+ *   commit     every saved change as one commit to draft, and the draft pull request
+ *   status     the draft's pull request, checks and changed files
+ *   restore    { slug } saves a deleted game back as changes
+ *   publish    merges the draft pull request (owner only, green checks only)
+ *   analytics  { since } forwards to the collector's /v1/export (owner and admin)
+ *
+ * It holds the only secrets of the panel (see the README): GITHUB_TOKEN, PORTFOLIO_REPO,
+ * COLLECTOR_URL and COLLECTOR_READ_KEY.
+ */
+import { createClient } from '@supabase/supabase-js';
+import { commit, content, publish, Refusal, restore, status } from './actions.ts';
+import { GitHub, GitHubError } from './github.ts';
+import { ACTION_ROLE, atLeast, isAction, isSlug, ROLES, type Role } from './logic.ts';
+import { supabaseStore } from './store.ts';
+
+const ALLOWED_ORIGINS = ['https://roger-egito.github.io', 'http://localhost:5173'];
+
+function env(name: string): string {
+  const value = Deno.env.get(name);
+  if (!value) throw new Error(`Missing secret ${name}`);
+  return value;
+}
+
+/** The project's default key of a kind. Supabase passes the new keys as JSON by name. */
+function projectKey(kind: 'PUBLISHABLE' | 'SECRET'): string {
+  return (JSON.parse(env(`SUPABASE_${kind}_KEYS`)) as Record<string, string>).default;
+}
+
+function corsHeaders(origin: string | null): Record<string, string> {
+  return {
+    'Access-Control-Allow-Origin': origin && ALLOWED_ORIGINS.includes(origin) ? origin : ALLOWED_ORIGINS[0],
+    'Access-Control-Allow-Headers': 'authorization, apikey, content-type, x-client-info',
+    'Access-Control-Allow-Methods': 'POST, OPTIONS',
+    Vary: 'Origin',
+  };
+}
+
+Deno.serve(async (request) => {
+  const cors = corsHeaders(request.headers.get('Origin'));
+  const reply = (body: unknown, code = 200) => Response.json(body, { status: code, headers: cors });
+  if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors });
+  if (request.method !== 'POST') return reply({ error: 'Use POST.' }, 405);
+
+  try {
+    const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+    const action = body.action;
+    if (!isAction(action)) return reply({ error: 'Unknown action.' }, 400);
+
+    // The caller's own session: PostgREST checks the token, and the role comes from
+    // portfolio_members through Row Level Security, never from the request.
+    const authorization = request.headers.get('Authorization') ?? '';
+    const asUser = createClient(env('SUPABASE_URL'), projectKey('PUBLISHABLE'), {
+      global: { headers: { Authorization: authorization } },
+      auth: { persistSession: false, autoRefreshToken: false },
+    });
+    const { data: role, error } = await asUser.rpc('portfolio_my_role');
+    if (error) return reply({ error: 'Sign in again.' }, 401);
+    if (!(ROLES as readonly unknown[]).includes(role) || !atLeast(role as Role, ACTION_ROLE[action])) {
+      return reply({ error: 'Your role can\'t do that.' }, 403);
+    }
+
+    if (action === 'analytics') {
+      const since = typeof body.since === 'string' ? body.since : '';
+      const response = await fetch(`${env('COLLECTOR_URL').replace(/\/$/, '')}/v1/export?since=${encodeURIComponent(since)}`, {
+        headers: { Authorization: `Bearer ${env('COLLECTOR_READ_KEY')}` },
+      });
+      return new Response(response.body, { status: response.status, headers: { ...cors, 'Content-Type': response.headers.get('Content-Type') ?? 'application/json' } });
+    }
+
+    const gh = new GitHub(env('PORTFOLIO_REPO'), env('GITHUB_TOKEN'));
+    const admin = createClient(env('SUPABASE_URL'), projectKey('SECRET'), { auth: { persistSession: false, autoRefreshToken: false } });
+    const store = supabaseStore(asUser, admin);
+
+    switch (action) {
+      case 'content':
+        return reply(await content(gh));
+      case 'commit':
+        return reply(await commit(gh, store));
+      case 'status':
+        return reply(await status(gh));
+      case 'publish':
+        return reply(await publish(gh));
+      case 'restore':
+        if (!isSlug(body.slug)) return reply({ error: 'Restore needs a game slug.' }, 400);
+        return reply(await restore(gh, store, body.slug));
+    }
+  } catch (error) {
+    if (error instanceof Refusal) return reply({ error: error.message, details: error.details }, error.status);
+    // GitHub's own refusals (a branch that moved on, a merge it won't do) as a conflict.
+    if (error instanceof GitHubError && (error.status === 409 || error.status === 422)) return reply({ error: error.message }, 409);
+    console.error(error);
+    return reply({ error: 'Something went wrong. Try again in a moment.' }, 500);
+  }
+});

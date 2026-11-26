@@ -2,7 +2,8 @@
  * A real Postgres (PGlite, in-process) with every migration applied, for checking them as
  * the roles the app uses. Supabase's own pieces the migrations rely on are stood in for
  * by a few lines below, the way Supabase defines them:
- *   - the auth schema, and auth.uid() reading the signed-in user from the JWT claims
+ *   - the auth schema, and auth.uid() and auth.email() reading the signed-in user from
+ *     the JWT claims
  *   - the anon and authenticated roles
  *   - the storage schema: buckets, and objects with Row Level Security on and the table
  *     itself granted to both roles, so the policies alone decide who reads what
@@ -17,8 +18,10 @@ const SUPABASE_STAND_IN = `
   create table auth.users (id uuid primary key, email text, raw_user_meta_data jsonb not null default '{}');
   create function auth.uid() returns uuid language sql stable as
     $$ select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid $$;
+  create function auth.email() returns text language sql stable as
+    $$ select nullif(current_setting('request.jwt.claim.email', true), '') $$;
   grant usage on schema public, auth to anon, authenticated;
-  grant execute on function auth.uid() to anon, authenticated;
+  grant execute on function auth.uid(), auth.email() to anon, authenticated;
 
   create schema storage;
   create table storage.buckets (
@@ -34,7 +37,7 @@ const SUPABASE_STAND_IN = `
   grant select, insert, update, delete on storage.objects to anon, authenticated;
 `;
 
-const MIGRATIONS = new URL('../migrations/', import.meta.url);
+const MIGRATIONS = new URL('../supabase/migrations/', import.meta.url);
 const migrations = readdirSync(MIGRATIONS).filter((f) => f.endsWith('.sql')).sort();
 
 export const ROGER = '00000000-0000-0000-0000-000000000001';
@@ -56,11 +59,16 @@ export async function freshDb() {
 
 /**
  * Runs SQL as a person would through the Data API (SET ROLE authenticated with their user
- * ID as the JWT subject, or anon with no user), then goes back to the owner.
+ * ID as the JWT subject and their account's email in the claims, or anon with no user),
+ * then goes back to the owner.
  */
 export async function runAs<T>(db: PGlite, user: string | null, sql: string, params: unknown[] = []) {
+  await db.query(
+    `select set_config('request.jwt.claim.sub', $1, false),
+       set_config('request.jwt.claim.email', coalesce((select email from auth.users where id = nullif($1, '')::uuid), ''), false)`,
+    [user ?? ''],
+  );
   await db.exec(`set role ${user ? 'authenticated' : 'anon'}`);
-  await db.query(`select set_config('request.jwt.claim.sub', $1, false)`, [user ?? '']);
   try {
     return (await db.query<T>(sql, params)).rows;
   } finally {

@@ -1,0 +1,407 @@
+/**
+ * The portfolio migration: roles and who manages whom, access requests, which role may
+ * save which file, the media bucket, and that Wander's admin flag grants nothing here.
+ */
+import type { PGlite } from '@electric-sql/pglite';
+import { beforeEach, describe, expect, test } from 'vitest';
+import { freshDb, PLAYER, ROGER, runAs } from './db.ts';
+
+// ROGER from db.ts is Wander's admin (profiles.is_admin) and has no portfolio role here.
+const WANDER_ADMIN = ROGER;
+const OWNER = '00000000-0000-0000-0000-00000000000a';
+const ADMIN = '00000000-0000-0000-0000-00000000000b';
+const MODERATOR = '00000000-0000-0000-0000-00000000000c';
+const EDITOR = '00000000-0000-0000-0000-00000000000d';
+const ADMIN_2 = '00000000-0000-0000-0000-00000000000e';
+// Signed in, no role. PLAYER from db.ts is another one.
+const VISITOR = '00000000-0000-0000-0000-00000000000f';
+
+const MEMBERS = { [OWNER]: 'owner', [ADMIN]: 'admin', [MODERATOR]: 'moderator', [EDITOR]: 'editor', [ADMIN_2]: 'admin' };
+
+let db: PGlite;
+beforeEach(async () => {
+  db = await freshDb();
+  for (const [id, name] of [[OWNER, 'Owner'], [ADMIN, 'Ana'], [MODERATOR, 'Mo'], [EDITOR, 'Ed'], [ADMIN_2, 'Bia'], [VISITOR, 'Vi']]) {
+    await db.query(`insert into auth.users (id, email, raw_user_meta_data) values ($1, $2, jsonb_build_object('name', $3::text))`, [id, `${name.toLowerCase()}@example.com`, name]);
+  }
+  // What the owner row by hand in the SQL editor does, here for every role.
+  for (const [id, role] of Object.entries(MEMBERS)) {
+    await db.query('insert into public.portfolio_members (user_id, role) values ($1, $2)', [id, role]);
+  }
+});
+
+const as = <T>(user: string | null, sql: string, params: unknown[] = []) => runAs<T>(db, user, sql, params);
+const roleOf = async (user: string) =>
+  (await db.query<{ role: string }>('select role from public.portfolio_members where user_id = $1', [user])).rows[0]?.role ?? null;
+const setRole = (caller: string | null, target: string, role: string | null) => as(caller, 'select public.portfolio_set_role($1, $2)', [target, role]);
+const save = (user: string, path: string, kind = 'text', content: string | null = '{}') =>
+  as(user, 'insert into public.portfolio_changes (path, kind, content) values ($1, $2, $3)', [path, kind, content]);
+const upload = (user: string, name: string) => as(user, `insert into storage.objects (bucket_id, name) values ('portfolio-media', $1)`, [name]);
+
+const GAME_PATHS: [string, string][] = [
+  ['src/content/games/order.json', 'text'],
+  ['src/content/games/cursed-blight.mdx', 'text'],
+  ['src/content/games/cursed-blight.webp', 'file'],
+  ['src/content/games/cursed-blight.mp4', 'file'],
+  ['src/content/games/cursed-blight/chest.webp', 'file'],
+  ['src/content/games/survival-sandbox/gameplay.mp4', 'file'],
+];
+const SETTINGS_PATHS: [string, string][] = [
+  ['src/config/theme.json', 'text'],
+  ['src/config/site.json', 'text'],
+  ['src/config/cvs.json', 'text'],
+  ['src/assets/banner.webp', 'file'],
+  ['public/Roger_Egito_CV.pdf', 'file'],
+];
+const OUTSIDE_PATHS: [string, string][] = [
+  ['.github/workflows/deploy.yml', 'text'],
+  ['package.json', 'text'],
+  ['src/config/theme.ts', 'text'],
+  ['src/config/private.ts', 'text'],
+  ['src/content/games/../../../.github/workflows/deploy.yml', 'text'],
+  ['src/content/games/cursed-blight/../../../package.json', 'text'],
+  ['src/content/games/cursed-blight/deep/chest.webp', 'file'],
+  ['src/content/games/Cursed-Blight.mdx', 'text'],
+  ['src/content/games/cursed-blight.js', 'text'],
+  ['public/../src/config/theme.json', 'text'],
+  ['public/CNAME', 'text'],
+  ['/src/content/games/order.json', 'text'],
+];
+
+describe('roles', () => {
+  test('Row Level Security is on for every portfolio table', async () => {
+    const { rows } = await db.query<{ relname: string; relrowsecurity: boolean }>(
+      `select relname, relrowsecurity from pg_class where relname like 'portfolio\\_%' and relkind = 'r' order by relname`,
+    );
+    expect(rows).toEqual([
+      { relname: 'portfolio_changes', relrowsecurity: true },
+      { relname: 'portfolio_deletions', relrowsecurity: true },
+      { relname: 'portfolio_members', relrowsecurity: true },
+      { relname: 'portfolio_requests', relrowsecurity: true },
+    ]);
+  });
+
+  test('members see every member, people without a role see none', async () => {
+    for (const member of Object.keys(MEMBERS)) {
+      expect(await as(member, 'select user_id from public.portfolio_members')).toHaveLength(5);
+    }
+    expect(await as(VISITOR, 'select user_id from public.portfolio_members')).toEqual([]);
+    await expect(as(null, 'select user_id from public.portfolio_members')).rejects.toThrow(/permission denied/);
+  });
+
+  // [caller, role given to someone with no role, allowed]
+  const giving: [string, string, string, boolean][] = [
+    ['owner', OWNER, 'admin', true],
+    ['owner', OWNER, 'moderator', true],
+    ['owner', OWNER, 'editor', true],
+    ['admin', ADMIN, 'admin', false],
+    ['admin', ADMIN, 'moderator', true],
+    ['admin', ADMIN, 'editor', true],
+    ['moderator', MODERATOR, 'admin', false],
+    ['moderator', MODERATOR, 'moderator', false],
+    ['moderator', MODERATOR, 'editor', true],
+    ['editor', EDITOR, 'editor', false],
+  ];
+  test.each(giving)('%s gives %s', async (_name, caller, role, allowed) => {
+    if (allowed) {
+      await setRole(caller, VISITOR, role);
+      expect(await roleOf(VISITOR)).toBe(role);
+    } else {
+      await expect(setRole(caller, VISITOR, role)).rejects.toThrow(/below your own/);
+      expect(await roleOf(VISITOR)).toBe(null);
+    }
+  });
+
+  // [caller, target, new role (null removes), allowed]
+  const changing: [string, string, string, string | null, boolean][] = [
+    ['owner demotes an admin', OWNER, ADMIN, 'editor', true],
+    ['owner removes an admin', OWNER, ADMIN, null, true],
+    ['admin demotes a moderator', ADMIN, MODERATOR, 'editor', true],
+    ['admin removes an editor', ADMIN, EDITOR, null, true],
+    ['admin changes another admin', ADMIN, ADMIN_2, 'moderator', false],
+    ['admin removes another admin', ADMIN, ADMIN_2, null, false],
+    ['admin removes the owner', ADMIN, OWNER, null, false],
+    ['moderator removes an editor', MODERATOR, EDITOR, null, true],
+    ['moderator promotes an editor to moderator', MODERATOR, EDITOR, 'moderator', false],
+    ['moderator demotes an admin', MODERATOR, ADMIN, 'editor', false],
+    ['editor removes a moderator', EDITOR, MODERATOR, null, false],
+  ];
+  test.each(changing)('%s', async (_name, caller, target, role, allowed) => {
+    const before = await roleOf(target);
+    if (allowed) {
+      await setRole(caller, target, role);
+      expect(await roleOf(target)).toBe(role);
+    } else {
+      await expect(setRole(caller, target, role)).rejects.toThrow(/below your own/);
+      expect(await roleOf(target)).toBe(before);
+    }
+  });
+
+  test('nobody can raise or change their own role', async () => {
+    await expect(setRole(EDITOR, EDITOR, 'moderator')).rejects.toThrow(/below your own/);
+    await expect(setRole(MODERATOR, MODERATOR, 'admin')).rejects.toThrow(/below your own/);
+    await expect(setRole(ADMIN, ADMIN, 'editor')).rejects.toThrow(/below your own/);
+    await expect(setRole(OWNER, OWNER, null)).rejects.toThrow(/below your own/);
+    expect(await roleOf(EDITOR)).toBe('editor');
+    expect(await roleOf(OWNER)).toBe('owner');
+  });
+
+  test('nobody can create an owner', async () => {
+    await expect(setRole(OWNER, VISITOR, 'owner')).rejects.toThrow(/can't be given/);
+    await expect(setRole(OWNER, ADMIN, 'owner')).rejects.toThrow(/can't be given/);
+    await expect(as(ADMIN, `update public.portfolio_members set role = 'owner' where user_id = $1`, [ADMIN])).rejects.toThrow(/permission denied/);
+    await expect(as(VISITOR, `insert into public.portfolio_members (user_id, role) values ($1, 'owner')`, [VISITOR])).rejects.toThrow(/permission denied/);
+    // Not even by hand: only one owner.
+    await expect(db.query(`update public.portfolio_members set role = 'owner' where user_id = $1`, [ADMIN])).rejects.toThrow(/portfolio_members_one_owner/);
+  });
+
+  test('roles are never written directly, only through portfolio_set_role', async () => {
+    await expect(as(OWNER, `update public.portfolio_members set role = 'editor' where user_id = $1`, [ADMIN])).rejects.toThrow(/permission denied/);
+    await expect(as(OWNER, 'delete from public.portfolio_members where user_id = $1', [EDITOR])).rejects.toThrow(/permission denied/);
+  });
+
+  test('unknown roles are refused', async () => {
+    await expect(setRole(OWNER, VISITOR, 'superuser')).rejects.toThrow(/can't be given/);
+  });
+
+  test('without signing in, roles are out of reach', async () => {
+    await expect(setRole(null, VISITOR, 'editor')).rejects.toThrow(/permission denied/);
+  });
+
+  test('a new member records who added them', async () => {
+    await setRole(MODERATOR, VISITOR, 'editor');
+    const { rows } = await db.query('select added_by, email, display_name from public.portfolio_members where user_id = $1', [VISITOR]);
+    expect(rows).toEqual([{ added_by: MODERATOR, email: 'vi@example.com', display_name: 'Vi' }]);
+  });
+});
+
+describe('access requests', () => {
+  const request = (user: string, name = 'Visitor') => as(user, 'insert into public.portfolio_requests (display_name) values ($1)', [name]);
+
+  test('someone without a role asks for access, with the email from their session', async () => {
+    await request(VISITOR);
+    const { rows } = await db.query('select user_id, email, display_name from public.portfolio_requests');
+    expect(rows).toEqual([{ user_id: VISITOR, email: 'vi@example.com', display_name: 'Visitor' }]);
+  });
+
+  test("the email and account can't be typed in", async () => {
+    await expect(as(VISITOR, `insert into public.portfolio_requests (display_name, email) values ('x', 'roger@example.com')`)).rejects.toThrow(/permission denied/);
+    await expect(as(VISITOR, `insert into public.portfolio_requests (user_id) values ($1)`, [PLAYER])).rejects.toThrow(/permission denied/);
+  });
+
+  test('members have nothing to request', async () => {
+    await expect(request(EDITOR)).rejects.toThrow(/row-level security/);
+  });
+
+  test('moderators and up see every request, editors and other visitors only their own', async () => {
+    await request(VISITOR);
+    await request(PLAYER, 'Kallista');
+    for (const user of [OWNER, ADMIN, MODERATOR]) {
+      expect(await as(user, 'select user_id from public.portfolio_requests')).toHaveLength(2);
+    }
+    expect(await as(EDITOR, 'select user_id from public.portfolio_requests')).toEqual([]);
+    expect(await as(PLAYER, 'select user_id from public.portfolio_requests')).toEqual([{ user_id: PLAYER }]);
+    await expect(as(null, 'select user_id from public.portfolio_requests')).rejects.toThrow(/permission denied/);
+  });
+
+  test('approving a request uses its name and clears it', async () => {
+    await request(VISITOR, 'Vi Requests');
+    await setRole(MODERATOR, VISITOR, 'editor');
+    expect(await roleOf(VISITOR)).toBe('editor');
+    const { rows } = await db.query('select display_name from public.portfolio_members where user_id = $1', [VISITOR]);
+    expect(rows).toEqual([{ display_name: 'Vi Requests' }]);
+    expect((await db.query('select * from public.portfolio_requests')).rows).toEqual([]);
+  });
+
+  test('declining a request clears it without giving a role', async () => {
+    await request(VISITOR);
+    await setRole(MODERATOR, VISITOR, null);
+    expect(await roleOf(VISITOR)).toBe(null);
+    expect((await db.query('select * from public.portfolio_requests')).rows).toEqual([]);
+  });
+
+  test('editors can neither approve nor decline', async () => {
+    await request(VISITOR);
+    await expect(setRole(EDITOR, VISITOR, null)).rejects.toThrow(/below your own/);
+    expect((await db.query('select user_id from public.portfolio_requests')).rows).toHaveLength(1);
+  });
+});
+
+describe('saved changes', () => {
+  const members = [['owner', OWNER], ['admin', ADMIN], ['moderator', MODERATOR], ['editor', EDITOR]] as const;
+  const contentFor = (kind: string) => (kind === 'text' ? '{}' : null);
+
+  test.each(members)('%s saves every game path', async (_name, user) => {
+    for (const [path, kind] of GAME_PATHS) await save(user, path, kind, contentFor(kind));
+    expect(await as(user, 'select path from public.portfolio_changes')).toHaveLength(GAME_PATHS.length);
+  });
+
+  test.each([['owner', OWNER], ['admin', ADMIN]])('%s saves theme, site, CV and banner paths', async (_name, user) => {
+    for (const [path, kind] of SETTINGS_PATHS) await save(user, path, kind, contentFor(kind));
+    expect(await as(user, 'select path from public.portfolio_changes')).toHaveLength(SETTINGS_PATHS.length);
+  });
+
+  test.each([['moderator', MODERATOR], ['editor', EDITOR]])('%s is refused theme, site, CV and banner paths', async (_name, user) => {
+    for (const [path, kind] of SETTINGS_PATHS) {
+      await expect(save(user, path, kind, contentFor(kind))).rejects.toThrow(/row-level security/);
+    }
+  });
+
+  test.each(members)('paths outside the allowlist are refused for the %s', async (_name, user) => {
+    for (const [path, kind] of OUTSIDE_PATHS) {
+      await expect(save(user, path, kind, contentFor(kind)), path).rejects.toThrow(/row-level security|check constraint/);
+    }
+    expect((await db.query('select * from public.portfolio_changes')).rows).toEqual([]);
+  });
+
+  test("an editor can't overwrite or discard an admin's theme change", async () => {
+    await save(ADMIN, 'src/config/theme.json', 'text', '{"bg": 1}');
+    await as(EDITOR, `update public.portfolio_changes set content = 'x' where path = 'src/config/theme.json'`);
+    await as(EDITOR, `delete from public.portfolio_changes where path = 'src/config/theme.json'`);
+    const { rows } = await db.query<{ content: string }>('select content from public.portfolio_changes');
+    expect(rows).toEqual([{ content: '{"bg": 1}' }]);
+  });
+
+  test("members overwrite and discard each other's game changes", async () => {
+    await save(ADMIN, 'src/content/games/order.json', 'text', '["a"]');
+    await as(EDITOR, `update public.portfolio_changes set content = '["b"]' where path = 'src/content/games/order.json'`);
+    const { rows } = await db.query('select content, updated_by from public.portfolio_changes');
+    expect(rows).toEqual([{ content: '["b"]', updated_by: EDITOR }]);
+    await as(EDITOR, `delete from public.portfolio_changes where path = 'src/content/games/order.json'`);
+    expect((await db.query('select * from public.portfolio_changes')).rows).toEqual([]);
+  });
+
+  test('saving again upserts, the way the Data API sends it', async () => {
+    const upsert = (user: string, content: string) =>
+      as(user, `insert into public.portfolio_changes (path, kind, content, base_sha) values ('src/content/games/destrua.mdx', 'text', $1, null)
+        on conflict (path) do update set path = excluded.path, kind = excluded.kind, content = excluded.content, base_sha = excluded.base_sha`, [content]);
+    await upsert(EDITOR, 'one');
+    await upsert(MODERATOR, 'two');
+    const { rows } = await db.query('select content, updated_by from public.portfolio_changes');
+    expect(rows).toEqual([{ content: 'two', updated_by: MODERATOR }]);
+  });
+
+  test("a saved change can't be moved to a path the saver may not write", async () => {
+    await save(EDITOR, 'src/content/games/destrua.mdx');
+    await expect(as(EDITOR, `update public.portfolio_changes set path = 'src/config/site.json'`)).rejects.toThrow(/row-level security/);
+  });
+
+  test('who saved comes from the session', async () => {
+    await expect(as(EDITOR, `insert into public.portfolio_changes (path, kind, content, updated_by) values ('src/content/games/order.json', 'text', '[]', $1)`, [OWNER])).rejects.toThrow(/permission denied/);
+    await save(EDITOR, 'src/content/games/order.json', 'text', '[]');
+    await expect(as(EDITOR, `update public.portfolio_changes set updated_by = $1`, [OWNER])).rejects.toThrow(/permission denied/);
+    const { rows } = await db.query('select updated_by from public.portfolio_changes');
+    expect(rows).toEqual([{ updated_by: EDITOR }]);
+  });
+
+  test('pages and JSON are text, media are uploads, and config files are never deleted', async () => {
+    await expect(save(OWNER, 'src/content/games/cursed-blight.mdx', 'file', null)).rejects.toThrow(/check constraint/);
+    await expect(save(OWNER, 'src/content/games/cursed-blight.webp', 'text', 'x')).rejects.toThrow(/check constraint/);
+    await expect(save(OWNER, 'src/content/games/cursed-blight.mdx', 'text', null)).rejects.toThrow(/check constraint/);
+    await expect(save(OWNER, 'src/config/theme.json', 'delete', null)).rejects.toThrow(/check constraint/);
+    await expect(save(OWNER, 'src/content/games/order.json', 'delete', null)).rejects.toThrow(/check constraint/);
+    await expect(save(OWNER, 'src/assets/banner.webp', 'delete', null)).rejects.toThrow(/check constraint/);
+    await save(EDITOR, 'src/content/games/cursed-blight.mdx', 'delete', null);
+    await save(EDITOR, 'src/content/games/cursed-blight/chest.webp', 'delete', null);
+  });
+
+  test('base_sha is a git SHA', async () => {
+    await expect(as(EDITOR, `insert into public.portfolio_changes (path, kind, content, base_sha) values ('src/content/games/order.json', 'text', '[]', 'main')`)).rejects.toThrow(/check constraint/);
+    await as(EDITOR, `insert into public.portfolio_changes (path, kind, content, base_sha) values ('src/content/games/order.json', 'text', '[]', $1)`, ['a'.repeat(40)]);
+  });
+
+  test('someone with no role sees no changes and can save none', async () => {
+    await save(EDITOR, 'src/content/games/order.json');
+    expect(await as(VISITOR, 'select * from public.portfolio_changes')).toEqual([]);
+    await expect(save(VISITOR, 'src/content/games/cursed-blight.mdx')).rejects.toThrow(/row-level security/);
+    await expect(as(null, 'select * from public.portfolio_changes')).rejects.toThrow(/permission denied/);
+  });
+});
+
+describe('media', () => {
+  beforeEach(async () => {
+    await db.query(`insert into storage.objects (bucket_id, name) values ('portfolio-media', 'src/content/games/cursed-blight/chest.webp')`);
+  });
+  const mediaFiles = (user: string | null) => as<{ name: string }>(user, `select name from storage.objects where bucket_id = 'portfolio-media'`);
+
+  test('the bucket is private, capped and takes only WebP, MP4 and PDF', async () => {
+    const { rows } = await db.query('select public, file_size_limit, allowed_mime_types from storage.buckets where id = $1', ['portfolio-media']);
+    expect(rows).toEqual([{ public: false, file_size_limit: 26214400, allowed_mime_types: ['image/webp', 'video/mp4', 'application/pdf'] }]);
+  });
+
+  test('every member reads the uploads', async () => {
+    for (const member of Object.keys(MEMBERS)) expect(await mediaFiles(member)).toHaveLength(1);
+  });
+
+  test('someone with no role sees no media', async () => {
+    expect(await mediaFiles(VISITOR)).toEqual([]);
+    expect(await mediaFiles(null)).toEqual([]);
+  });
+
+  test('editors upload game media but not the header background or CVs', async () => {
+    await upload(EDITOR, 'src/content/games/cursed-blight.webp');
+    await expect(upload(EDITOR, 'src/assets/banner.webp')).rejects.toThrow(/row-level security/);
+    await expect(upload(EDITOR, 'public/Roger_Egito_CV.pdf')).rejects.toThrow(/row-level security/);
+  });
+
+  test('admins upload the header background and CVs', async () => {
+    await upload(ADMIN, 'src/assets/banner.webp');
+    await upload(ADMIN, 'public/Roger_Egito_CV.pdf');
+  });
+
+  test('nothing outside the allowlist can be uploaded, not even by the owner', async () => {
+    for (const [path] of OUTSIDE_PATHS) await expect(upload(OWNER, path), path).rejects.toThrow(/row-level security/);
+  });
+
+  test("an upload can't be moved to a path the uploader may not write", async () => {
+    await as(EDITOR, `update storage.objects set name = 'src/content/games/destrua.webp' where name = 'src/content/games/cursed-blight/chest.webp'`);
+    await expect(as(EDITOR, `update storage.objects set name = 'src/assets/banner.webp' where name = 'src/content/games/destrua.webp'`)).rejects.toThrow(/row-level security/);
+    expect((await mediaFiles(OWNER)).map((f) => f.name)).toEqual(['src/content/games/destrua.webp']);
+  });
+
+  test('someone with no role uploads nothing and removes nothing', async () => {
+    await expect(upload(VISITOR, 'src/content/games/cursed-blight.webp')).rejects.toThrow(/row-level security/);
+    await as(VISITOR, `delete from storage.objects where bucket_id = 'portfolio-media'`);
+    expect(await mediaFiles(OWNER)).toHaveLength(1);
+  });
+});
+
+describe('deleted games', () => {
+  beforeEach(async () => {
+    await db.query(`insert into public.portfolio_deletions (slug, commit_sha, position, deleted_by) values ('destrua', $1, 3, $2)`, ['b'.repeat(40), EDITOR]);
+  });
+
+  test('members see deleted games, nobody else does', async () => {
+    for (const member of Object.keys(MEMBERS)) expect(await as(member, 'select slug from public.portfolio_deletions')).toEqual([{ slug: 'destrua' }]);
+    expect(await as(VISITOR, 'select slug from public.portfolio_deletions')).toEqual([]);
+  });
+
+  test('only the Edge Function writes them', async () => {
+    await expect(as(OWNER, `insert into public.portfolio_deletions (slug, commit_sha, position) values ('x', $1, 0)`, ['c'.repeat(40)])).rejects.toThrow(/permission denied/);
+    await expect(as(OWNER, 'delete from public.portfolio_deletions')).rejects.toThrow(/permission denied/);
+  });
+});
+
+describe("Wander's admin flag", () => {
+  test('a Wander admin with no portfolio role can do nothing here', async () => {
+    const { rows } = await db.query<{ is_admin: boolean }>('select is_admin from public.profiles where id = $1', [WANDER_ADMIN]);
+    expect(rows[0].is_admin).toBe(true);
+
+    await save(EDITOR, 'src/content/games/order.json');
+    await as(VISITOR, `insert into public.portfolio_requests (display_name) values ('Vi')`);
+
+    expect(await as(WANDER_ADMIN, 'select public.portfolio_my_role() as role')).toEqual([{ role: null }]);
+    expect(await as(WANDER_ADMIN, 'select * from public.portfolio_members')).toEqual([]);
+    expect(await as(WANDER_ADMIN, 'select * from public.portfolio_changes')).toEqual([]);
+    expect(await as(WANDER_ADMIN, 'select * from public.portfolio_deletions')).toEqual([]);
+    expect(await as(WANDER_ADMIN, 'select * from public.portfolio_requests')).toEqual([]);
+    expect(await as(WANDER_ADMIN, `select name from storage.objects where bucket_id = 'portfolio-media'`)).toEqual([]);
+    await expect(setRole(WANDER_ADMIN, VISITOR, 'editor')).rejects.toThrow(/Only portfolio members/);
+    await expect(setRole(WANDER_ADMIN, WANDER_ADMIN, 'admin')).rejects.toThrow(/Only portfolio members/);
+    await expect(save(WANDER_ADMIN, 'src/content/games/cursed-blight.mdx')).rejects.toThrow(/row-level security/);
+    await expect(save(WANDER_ADMIN, 'src/config/theme.json')).rejects.toThrow(/row-level security/);
+    await expect(upload(WANDER_ADMIN, 'src/content/games/cursed-blight.webp')).rejects.toThrow(/row-level security/);
+    await as(WANDER_ADMIN, 'delete from public.portfolio_changes');
+    expect((await db.query('select * from public.portfolio_changes')).rows).toHaveLength(1);
+  });
+});
