@@ -2,7 +2,8 @@
  * The portfolio admin panel's server side. The panel calls it with the signed-in person's
  * session, as POST { action, ...arguments }:
  *   content    the files the panel edits, from draft if it exists, else main
- *   commit     every saved change as one commit to draft, and the draft pull request
+ *   commit     the saved changes as one commit to draft, and the draft pull request.
+ *              { paths } commits only the changes to those paths
  *   status     the draft's pull request, checks and changed files
  *   restore    { slug } saves a deleted game back as changes
  *   publish    merges the draft pull request (owner only, green checks only)
@@ -17,7 +18,9 @@ import { GitHub, GitHubError } from './github.ts';
 import { ACTION_ROLE, atLeast, isAction, isSlug, ROLES, type Role } from './logic.ts';
 import { supabaseStore } from './store.ts';
 
-const ALLOWED_ORIGINS = ['https://roger-egito.github.io', 'http://localhost:5173'];
+// The panel's own origin (egito-admin.github.io), and its dev server. Nothing else may call
+// this from a browser.
+const ALLOWED_ORIGINS = ['https://egito-admin.github.io', 'http://localhost:5173'];
 
 function env(name: string): string {
   const value = Deno.env.get(name);
@@ -78,8 +81,11 @@ Deno.serve(async (request) => {
     switch (action) {
       case 'content':
         return reply(await content(gh));
-      case 'commit':
-        return reply(await commit(gh, store));
+      case 'commit': {
+        const paths = body.paths;
+        if (paths !== undefined && !(Array.isArray(paths) && paths.every((path) => typeof path === 'string'))) return reply({ error: 'paths has to be a list of file paths.' }, 400);
+        return reply(await commit(gh, store, paths as string[] | undefined));
+      }
       case 'status':
         return reply(await status(gh));
       case 'publish':

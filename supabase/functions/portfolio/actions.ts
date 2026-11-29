@@ -126,12 +126,15 @@ export interface CommitResult {
 }
 
 /**
- * Commits every saved change to draft as one commit: main is merged into draft first (or
+ * Commits the saved changes to draft as one commit: main is merged into draft first (or
  * draft made from main), files that changed since they were opened stop the commit, and
- * the draft → main pull request is opened if it isn't already.
+ * the draft → main pull request is opened if it isn't already. Given `only`, it commits
+ * just the changes to those paths and leaves the rest saved. Which changes can go without
+ * which is the panel's call (groups.ts there), and the draft's build check backs it up.
  */
-export async function commit(gh: GitHubApi, store: Store): Promise<CommitResult> {
-  const { allowed, skipped } = allowedChanges(await store.changes());
+export async function commit(gh: GitHubApi, store: Store, only?: string[]): Promise<CommitResult> {
+  const saved = await store.changes();
+  const { allowed, skipped } = allowedChanges(only ? saved.filter((change) => only.includes(change.path)) : saved);
   if (allowed.length === 0) return { commit: null, message: null, files: [], skipped, pull: null };
 
   const main = await gh.branchSha(MAIN);

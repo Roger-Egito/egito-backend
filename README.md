@@ -1,8 +1,8 @@
 # egito-backend
 
 The Supabase backend behind my projects: one Supabase project ("Egito") shared by
-[Wander](https://github.com/Roger-Egito/wander) and the admin panel of my portfolio
-(roger-egito.github.io/admin/). This repo holds its database migrations, their tests, and
+[Wander](https://github.com/egito-rpg/wander) and the admin panel of my portfolio
+([egito-admin/portfolio-admin-panel](https://github.com/egito-admin/portfolio-admin-panel)). This repo holds its database migrations, their tests, and
 its Edge Functions.
 
 It started as Wander's `supabase/` folder, and its history came along.

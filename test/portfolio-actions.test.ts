@@ -271,6 +271,18 @@ describe('commit', () => {
     expect(store.uploads.size).toBe(0);
   });
 
+  test('commits only the paths it was given and leaves the other saved changes waiting', async () => {
+    store.add('src/content/games/destrua.mdx', 'text', 'new destrua', await shaOf('main', 'src/content/games/destrua.mdx'));
+    store.add('src/content/games/hotel-77.mdx', 'text', 'new hotel', await shaOf('main', 'src/content/games/hotel-77.mdx'));
+
+    const result = await commit(gh, store, ['src/content/games/destrua.mdx']);
+
+    expect(result.files).toEqual(['src/content/games/destrua.mdx']);
+    expect(gh.filesAt('draft')['src/content/games/destrua.mdx']).toBe('new destrua');
+    expect(gh.filesAt('draft')['src/content/games/hotel-77.mdx']).toBe(SITE['src/content/games/hotel-77.mdx']);
+    expect(store.rows.map((row) => row.path)).toEqual(['src/content/games/hotel-77.mdx']);
+  });
+
   test('merges main into draft first, so edits made on main stay', async () => {
     gh.branches.set('draft', gh.branches.get('main')!);
     gh.write('draft', { 'src/content/games/hotel-77.mdx': 'draft edit' });
