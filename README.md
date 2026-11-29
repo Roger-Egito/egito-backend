@@ -52,7 +52,7 @@ Before the first push from this repo, check that the remote migration history ma
 files here (the profiles and Alpha migrations were pushed from Wander):
 
 ```bash
-npx supabase migration list --linked
+npx supabase migration list --remote
 ```
 
 Then push:
