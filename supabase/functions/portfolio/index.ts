@@ -1,7 +1,8 @@
 /**
  * The portfolio admin panel's server side. The panel calls it with the signed-in person's
  * session, as POST { action, ...arguments }:
- *   content    the files the panel edits, from draft if it exists, else main
+ *   content    the files the panel edits, from draft if it exists, else main, and the
+ *              schema and stylesheet the draft's last build left on panel-assets
  *   commit     the saved changes as one commit to draft, and the draft pull request.
  *              { paths } commits only the changes to those paths
  *   status     the draft's pull request, checks and changed files

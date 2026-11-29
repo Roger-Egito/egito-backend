@@ -252,6 +252,15 @@ describe('content', () => {
     expect(result.branch).toBe('draft');
     expect(result.files.find((f) => f.path === 'src/content/games/destrua.mdx')!.content).toBe('draft version');
   });
+
+  test('has no built assets until the draft check has run', async () => {
+    expect((await content(gh)).assets).toBeNull();
+  });
+
+  test('brings the built schema and stylesheet, and the draft commit they came from', async () => {
+    gh.write('panel-assets', { 'editor-schema.json': '{"version":1}', 'article.css': '.long-form {}', 'source.json': '{"sha":"abc123"}' });
+    expect((await content(gh)).assets).toEqual({ builtFrom: 'abc123', schema: '{"version":1}', articleCss: '.long-form {}' });
+  });
 });
 
 describe('commit', () => {
