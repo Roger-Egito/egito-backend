@@ -4,7 +4,9 @@
  * by a few lines below, the way Supabase defines them:
  *   - the auth schema, and auth.uid() and auth.email() reading the signed-in user from
  *     the JWT claims
- *   - the anon and authenticated roles
+ *   - the anon and authenticated roles, and service_role (the secret key), which bypasses
+ *     Row Level Security but, like in this project, gets no table unless a migration
+ *     grants it
  *   - the storage schema: buckets, and objects with Row Level Security on and the table
  *     itself granted to both roles, so the policies alone decide who reads what
  */
@@ -14,13 +16,14 @@ import { readdirSync, readFileSync } from 'node:fs';
 const SUPABASE_STAND_IN = `
   create role anon nologin;
   create role authenticated nologin;
+  create role service_role nologin bypassrls;
   create schema auth;
   create table auth.users (id uuid primary key, email text, raw_user_meta_data jsonb not null default '{}');
   create function auth.uid() returns uuid language sql stable as
     $$ select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid $$;
   create function auth.email() returns text language sql stable as
     $$ select nullif(current_setting('request.jwt.claim.email', true), '') $$;
-  grant usage on schema public, auth to anon, authenticated;
+  grant usage on schema public, auth to anon, authenticated, service_role;
   grant execute on function auth.uid(), auth.email() to anon, authenticated;
 
   create schema storage;
@@ -33,7 +36,7 @@ const SUPABASE_STAND_IN = `
     name text, owner_id text, metadata jsonb
   );
   alter table storage.objects enable row level security;
-  grant usage on schema storage to anon, authenticated;
+  grant usage on schema storage to anon, authenticated, service_role;
   grant select, insert, update, delete on storage.objects to anon, authenticated;
 `;
 
@@ -69,6 +72,20 @@ export async function runAs<T>(db: PGlite, user: string | null, sql: string, par
     [user ?? ''],
   );
   await db.exec(`set role ${user ? 'authenticated' : 'anon'}`);
+  try {
+    return (await db.query<T>(sql, params)).rows;
+  } finally {
+    await db.exec('reset role');
+  }
+}
+
+/**
+ * Runs SQL as a server holding the secret key would (SET ROLE service_role, no user), then
+ * goes back to the owner.
+ */
+export async function runAsService<T>(db: PGlite, sql: string, params: unknown[] = []) {
+  await db.query(`select set_config('request.jwt.claim.sub', '', false), set_config('request.jwt.claim.email', '', false)`);
+  await db.exec('set role service_role');
   try {
     return (await db.query<T>(sql, params)).rows;
   } finally {

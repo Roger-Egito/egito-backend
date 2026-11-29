@@ -4,7 +4,7 @@
  */
 import type { PGlite } from '@electric-sql/pglite';
 import { beforeEach, describe, expect, test } from 'vitest';
-import { freshDb, PLAYER, ROGER, runAs } from './db.ts';
+import { freshDb, PLAYER, ROGER, runAs, runAsService } from './db.ts';
 
 // ROGER from db.ts is Wander's admin (profiles.is_admin) and has no portfolio role here.
 const WANDER_ADMIN = ROGER;
@@ -379,6 +379,43 @@ describe('deleted games', () => {
   test('only the Edge Function writes them', async () => {
     await expect(as(OWNER, `insert into public.portfolio_deletions (slug, commit_sha, position) values ('x', $1, 0)`, ['c'.repeat(40)])).rejects.toThrow(/permission denied/);
     await expect(as(OWNER, 'delete from public.portfolio_deletions')).rejects.toThrow(/permission denied/);
+  });
+});
+
+// What the Edge Function does with the secret key (supabase/functions/portfolio/store.ts),
+// as the statements the Data API runs for it. This project grants no table to anyone by
+// default, service_role included, so each of these needs its grant.
+describe("the Edge Function's secret key", () => {
+  const service = <T>(sql: string, params: unknown[] = []) => runAsService<T>(db, sql, params);
+
+  test('clears a committed change, unless it was saved again since', async () => {
+    await save(EDITOR, 'src/content/games/order.json', 'text', '["a"]');
+    await save(EDITOR, 'src/content/games/destrua.mdx', 'text', 'x');
+    const { rows } = await db.query<{ path: string; updated_at: string }>('select path, updated_at::text from public.portfolio_changes order by path');
+    const [destrua, order] = rows;
+    expect(await service('delete from public.portfolio_changes where path = $1 and updated_at = $2 returning path', [order.path, order.updated_at])).toEqual([{ path: order.path }]);
+    expect(await service('delete from public.portfolio_changes where path = $1 and updated_at = $2 returning path', [destrua.path, '2000-01-01'])).toEqual([]);
+    expect((await db.query('select path from public.portfolio_changes')).rows).toEqual([{ path: destrua.path }]);
+  });
+
+  test('records a deleted game, again if it is deleted a second time, and forgets it on restore', async () => {
+    const record = (sha: string, position: number) =>
+      service(
+        `insert into public.portfolio_deletions (slug, commit_sha, position, deleted_by, deleted_at) values ('destrua', $1, $2, $3, now())
+          on conflict (slug) do update set slug = excluded.slug, commit_sha = excluded.commit_sha, position = excluded.position, deleted_by = excluded.deleted_by, deleted_at = excluded.deleted_at`,
+        [sha, position, EDITOR],
+      );
+    await record('a'.repeat(40), 3);
+    await record('b'.repeat(40), 1);
+    expect((await db.query('select commit_sha, position from public.portfolio_deletions')).rows).toEqual([{ commit_sha: 'b'.repeat(40), position: 1 }]);
+    await service(`delete from public.portfolio_deletions where slug = any($1)`, [['destrua']]);
+    expect((await db.query('select * from public.portfolio_deletions')).rows).toEqual([]);
+  });
+
+  test('gets nothing else: no roles, no requests, no saving changes', async () => {
+    await expect(service(`update public.portfolio_members set role = 'admin' where user_id = $1`, [EDITOR])).rejects.toThrow(/permission denied/);
+    await expect(service(`insert into public.portfolio_requests (user_id) values ($1)`, [VISITOR])).rejects.toThrow(/permission denied/);
+    await expect(service(`insert into public.portfolio_changes (path, kind, content) values ('src/content/games/order.json', 'text', '[]')`)).rejects.toThrow(/permission denied/);
   });
 });
 
