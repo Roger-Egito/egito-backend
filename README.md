@@ -76,6 +76,13 @@ The Alpha group also sees content marked `alpha`. Add someone the same way:
 update public.profiles set is_alpha = true where id = (select id from auth.users where email = '...');
 ```
 
+Patreon supporters also see content marked `patreon`. Until a Patreon login does it
+automatically, add them the same way:
+
+```sql
+update public.profiles set is_patron = true where id = (select id from auth.users where email = '...');
+```
+
 ### Portfolio
 
 Roles, highest first: owner (only one), admin, moderator, editor. Each one manages only the
