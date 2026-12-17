@@ -17,10 +17,13 @@ export function atLeast(role: Role | null, least: Role): boolean {
 export const ACTIONS = ['content', 'commit', 'status', 'restore', 'publish', 'analytics'] as const;
 export type Action = (typeof ACTIONS)[number];
 
-/** The lowest role allowed to run each action. */
+/**
+ * The lowest role allowed to run each action. Editors and Moderators mark their changes
+ * ready for review (portfolio_set_ready in the review migration), and an Admin commits them.
+ */
 export const ACTION_ROLE: Record<Action, Role> = {
   content: 'editor',
-  commit: 'editor',
+  commit: 'admin',
   status: 'editor',
   restore: 'editor',
   publish: 'owner',

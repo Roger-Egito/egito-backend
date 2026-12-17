@@ -48,13 +48,13 @@ describe('roles and actions', () => {
     expect(atLeast(null, 'editor')).toBe(false);
   });
 
-  test('every member commits and restores, owner and admin read analytics, only the owner publishes', () => {
+  test('every member restores, owner and admin commit and read analytics, only the owner publishes', () => {
     const can = (role: 'owner' | 'admin' | 'moderator' | 'editor') =>
       Object.entries(ACTION_ROLE).filter(([, least]) => atLeast(role, least)).map(([action]) => action).sort();
     expect(can('owner')).toEqual(['analytics', 'commit', 'content', 'publish', 'restore', 'status']);
     expect(can('admin')).toEqual(['analytics', 'commit', 'content', 'restore', 'status']);
-    expect(can('moderator')).toEqual(['commit', 'content', 'restore', 'status']);
-    expect(can('editor')).toEqual(['commit', 'content', 'restore', 'status']);
+    expect(can('moderator')).toEqual(['content', 'restore', 'status']);
+    expect(can('editor')).toEqual(['content', 'restore', 'status']);
   });
 
   test('only known actions', () => {

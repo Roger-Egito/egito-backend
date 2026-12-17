@@ -382,6 +382,76 @@ describe('deleted games', () => {
   });
 });
 
+describe('ready for review', () => {
+  const PAGE = 'src/content/games/destrua.mdx';
+  const setReady = (user: string, paths: string[], ready: boolean) => as(user, 'select public.portfolio_set_ready($1, $2)', [paths, ready]);
+  const row = async () =>
+    (await db.query<{ ready_by: string | null; ready: boolean; updated_by: string; updated_at: string }>(
+      'select ready_by, ready_at is not null as ready, updated_by, updated_at::text from public.portfolio_changes where path = $1', [PAGE])).rows[0];
+
+  test('an editor marks a change ready, and the session says who and when', async () => {
+    await save(EDITOR, PAGE, 'text', 'x');
+    const before = await row();
+    await setReady(EDITOR, [PAGE], true);
+    expect(await row()).toEqual({ ready_by: EDITOR, ready: true, updated_by: EDITOR, updated_at: before.updated_at });
+    await setReady(EDITOR, [PAGE], false);
+    expect(await row()).toMatchObject({ ready_by: null, ready: false, updated_by: EDITOR, updated_at: before.updated_at });
+    // Taking off a mark that isn't there changes nothing, including who saved last.
+    await setReady(MODERATOR, [PAGE], false);
+    expect(await row()).toMatchObject({ ready: false, updated_by: EDITOR, updated_at: before.updated_at });
+  });
+
+  test('marking ready leaves who saved last alone', async () => {
+    await save(EDITOR, PAGE, 'text', 'x');
+    await setReady(MODERATOR, [PAGE], true);
+    expect(await row()).toMatchObject({ ready_by: MODERATOR, updated_by: EDITOR });
+  });
+
+  test('saving the change again takes the mark off', async () => {
+    await save(EDITOR, PAGE, 'text', 'x');
+    await setReady(EDITOR, [PAGE], true);
+    await as(EDITOR, `update public.portfolio_changes set content = 'y' where path = $1`, [PAGE]);
+    expect(await row()).toMatchObject({ ready_by: null, ready: false });
+  });
+
+  test('saving the same text again keeps the mark and who saved it', async () => {
+    await save(EDITOR, PAGE, 'text', 'x');
+    await setReady(EDITOR, [PAGE], true);
+    await as(MODERATOR, `insert into public.portfolio_changes (path, kind, content, base_sha) values ($1, 'text', 'x', null)
+      on conflict (path) do update set path = excluded.path, kind = excluded.kind, content = excluded.content, base_sha = excluded.base_sha`, [PAGE]);
+    expect(await row()).toMatchObject({ ready_by: EDITOR, ready: true, updated_by: EDITOR });
+  });
+
+  test('an upload is marked like text, and uploading it again takes the mark off, though its row is the same', async () => {
+    const COVER = 'src/content/games/destrua.webp';
+    const upsertFile = () =>
+      as(EDITOR, `insert into public.portfolio_changes (path, kind, content, base_sha) values ($1, 'file', null, null)
+        on conflict (path) do update set path = excluded.path, kind = excluded.kind, content = excluded.content, base_sha = excluded.base_sha`, [COVER]);
+    await upsertFile();
+    await setReady(MODERATOR, [COVER], true);
+    const marked = await db.query('select ready_by, updated_by from public.portfolio_changes where path = $1', [COVER]);
+    expect(marked.rows).toEqual([{ ready_by: MODERATOR, updated_by: EDITOR }]);
+    await upsertFile();
+    const { rows } = await db.query('select ready_at from public.portfolio_changes where path = $1', [COVER]);
+    expect(rows).toEqual([{ ready_at: null }]);
+  });
+
+  test("nobody marks what they can't save, and nothing is marked when one path is refused", async () => {
+    await save(ADMIN, 'src/config/theme.json', 'text', '{}');
+    await save(EDITOR, PAGE, 'text', 'x');
+    await expect(setReady(EDITOR, [PAGE, 'src/config/theme.json'], true)).rejects.toThrow(/can't mark/);
+    expect(await row()).toMatchObject({ ready: false });
+    await expect(setReady(VISITOR, [PAGE], true)).rejects.toThrow(/can't mark/);
+    await expect(as(null, 'select public.portfolio_set_ready($1, true)', [[PAGE]])).rejects.toThrow(/permission denied/);
+  });
+
+  test('the mark is set only through portfolio_set_ready', async () => {
+    await save(EDITOR, PAGE, 'text', 'x');
+    await expect(as(EDITOR, 'update public.portfolio_changes set ready_at = now(), ready_by = $1', [EDITOR])).rejects.toThrow(/permission denied/);
+    await expect(as(EDITOR, `insert into public.portfolio_changes (path, kind, content, ready_at, ready_by) values ('src/content/games/order.json', 'text', '[]', now(), $1)`, [OWNER])).rejects.toThrow(/permission denied/);
+  });
+});
+
 // What the Edge Function does with the secret key (supabase/functions/portfolio/store.ts),
 // as the statements the Data API runs for it. This project grants no table to anyone by
 // default, service_role included, so each of these needs its grant.
