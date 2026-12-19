@@ -9,22 +9,29 @@ import {
   type ChecksState,
   type Role,
   allowedChanges,
+  authorsOf,
+  changedBetween,
   checksState,
   commitMessage,
   conflicts,
   contentTypeOf,
   createdGames,
   deletedGames,
+  type FileStatus,
   formatOrder,
   fromBase64,
   gameFiles,
   gameOf,
   gamePagePath,
+  type HistoryEntry,
+  historyPaths,
   insertAt,
   isEditableText,
   isTextPath,
+  mergeHistory,
   nameOf,
   ORDER_PATH,
+  PANEL_AUTHOR_EMAIL,
   parseOrder,
   requiredRole,
   titleOf,
@@ -202,7 +209,10 @@ export async function commit(gh: GitHubApi, store: Store, only?: string[]): Prom
   const message = commitMessage(allowed, tree, titles, names);
 
   const { tree: baseTree } = await gh.commit(head);
-  const sha = await gh.createCommit(message, await gh.createTree(baseTree, entries), head);
+  // The people who saved the changes are the commit's author, so the history shows them.
+  const authors = authorsOf(allowed, names);
+  const author = authors.length ? { name: authors.join(', '), email: PANEL_AUTHOR_EMAIL } : undefined;
+  const sha = await gh.createCommit(message, await gh.createTree(baseTree, entries), head, author);
   await gh.moveBranch(DRAFT, sha);
 
   const deleted = deletedGames(allowed, orderBefore).filter((game) => tree.has(gamePagePath(game.slug)));
@@ -227,6 +237,52 @@ async function gameTitles(gh: GitHubApi, changes: Change[], tree: Map<string, { 
     if (title) titles.set(slug, title);
   }
   return titles;
+}
+
+// history ----------------------------------------------------------------------------
+
+/** How many commits a history lists. Older ones are on GitHub. */
+export const HISTORY_LIMIT = 50;
+
+export interface HistoryResult {
+  branch: string;
+  entries: HistoryEntry[];
+  /** True when there may be older commits than the ones listed. */
+  more: boolean;
+}
+
+/** The newest commits that changed a game's files, or, with no game, any game or setting. */
+export async function history(gh: GitHubApi, slug?: string): Promise<HistoryResult> {
+  const { branch } = await workingBranch(gh);
+  const lists = await Promise.all(historyPaths(slug).map((path) => gh.history(branch, path, HISTORY_LIMIT)));
+  const entries = mergeHistory(lists, HISTORY_LIMIT);
+  return { branch, entries, more: lists.some((list) => list.length === HISTORY_LIMIT) };
+}
+
+export interface VersionFile {
+  path: string;
+  status: FileStatus;
+  /** A text file's content before and after the commit. Null for media, or where it didn't exist. */
+  before: string | null;
+  after: string | null;
+}
+
+/**
+ * What one commit changed in the files the panel edits (only a game's, given its slug),
+ * compared to the commit before it.
+ */
+export async function version(gh: GitHubApi, sha: string, slug?: string): Promise<{ sha: string; parent: string | null; files: VersionFile[] }> {
+  const [parent = null] = (await gh.commit(sha)).parents;
+  const [after, before] = await Promise.all([gh.files(sha), parent ? gh.files(parent) : new Map()]);
+  const keep = (path: string) => requiredRole(path) !== null && (!slug || gameOf(path) === slug);
+  const text = async (tree: Map<string, { sha: string }>, path: string) => {
+    const file = tree.get(path);
+    return file && isTextPath(path) ? decodeText(await gh.blob(file.sha)) : null;
+  };
+  const files = await Promise.all(
+    changedBetween(before, after, keep).map(async ({ path, status }) => ({ path, status, before: await text(before, path), after: await text(after, path) })),
+  );
+  return { sha, parent, files };
 }
 
 // status -----------------------------------------------------------------------------

@@ -6,6 +6,7 @@ import {
   ACTION_ROLE,
   type Change,
   atLeast,
+  changedBetween,
   checksState,
   commitMessage,
   conflicts,
@@ -18,6 +19,7 @@ import {
   isAction,
   isEditableText,
   isSlug,
+  mergeHistory,
   nameOf,
   parseOrder,
   titleOf,
@@ -51,10 +53,10 @@ describe('roles and actions', () => {
   test('every member restores, owner and admin commit and read analytics, only the owner publishes', () => {
     const can = (role: 'owner' | 'admin' | 'moderator' | 'editor') =>
       Object.entries(ACTION_ROLE).filter(([, least]) => atLeast(role, least)).map(([action]) => action).sort();
-    expect(can('owner')).toEqual(['analytics', 'commit', 'content', 'publish', 'restore', 'status']);
-    expect(can('admin')).toEqual(['analytics', 'commit', 'content', 'restore', 'status']);
-    expect(can('moderator')).toEqual(['content', 'restore', 'status']);
-    expect(can('editor')).toEqual(['content', 'restore', 'status']);
+    expect(can('owner')).toEqual(['analytics', 'commit', 'content', 'history', 'publish', 'restore', 'status', 'version']);
+    expect(can('admin')).toEqual(['analytics', 'commit', 'content', 'history', 'restore', 'status', 'version']);
+    expect(can('moderator')).toEqual(['content', 'history', 'restore', 'status', 'version']);
+    expect(can('editor')).toEqual(['content', 'history', 'restore', 'status', 'version']);
   });
 
   test('only known actions', () => {
@@ -227,5 +229,27 @@ describe('checks and bytes', () => {
     const bytes = new Uint8Array(100_000).map((_, i) => (i * 7) % 256);
     expect(fromBase64(toBase64(bytes))).toEqual(bytes);
     expect(new TextDecoder().decode(fromBase64('aGVs\nbG8=\n'))).toBe('hello');
+  });
+});
+
+describe('history', () => {
+  const entry = (sha: string, date: string) => ({ sha, message: sha, author: 'Roger', date, url: '' });
+
+  test('merges several paths\' commits newest first, each once, up to the limit', () => {
+    const page = [entry('c', '2026-03-03T00:00:00Z'), entry('a', '2026-01-01T00:00:00Z')];
+    const folder = [entry('c', '2026-03-03T00:00:00Z'), entry('b', '2026-02-02T00:00:00Z')];
+    expect(mergeHistory([page, folder], 10).map((e) => e.sha)).toEqual(['c', 'b', 'a']);
+    expect(mergeHistory([page, folder], 2).map((e) => e.sha)).toEqual(['c', 'b']);
+  });
+
+  test('finds what changed between two trees, among the paths kept', () => {
+    const file = (path: string, sha: string) => [path, { path, sha, mode: '100644' }] as const;
+    const before = new Map([file('a.mdx', '1'), file('b.mdx', '2'), file('c.mdx', '3'), file('x.ts', '4')]);
+    const after = new Map([file('a.mdx', '1'), file('b.mdx', '9'), file('d.mdx', '5'), file('x.ts', '8')]);
+    expect(changedBetween(before, after, (path) => path.endsWith('.mdx'))).toEqual([
+      { path: 'b.mdx', status: 'modified' },
+      { path: 'c.mdx', status: 'removed' },
+      { path: 'd.mdx', status: 'added' },
+    ]);
   });
 });

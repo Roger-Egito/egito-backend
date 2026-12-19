@@ -3,7 +3,7 @@
  * can hand it a fake. The token is a fine-grained one for the portfolio repo only, with
  * Contents and Pull requests read/write and Actions read.
  */
-import type { TreeEntry, TreeFile, WorkflowRun } from './logic.ts';
+import type { HistoryEntry, TreeEntry, TreeFile, WorkflowRun } from './logic.ts';
 
 export class GitHubError extends Error {
   readonly status: number;
@@ -106,9 +106,22 @@ export class GitHub {
     return data.sha;
   }
 
-  async createCommit(message: string, tree: string, parent: string): Promise<string> {
-    const { data } = await this.call<{ sha: string }>('POST', '/git/commits', { message, tree, parents: [parent] });
+  /**
+   * A commit on top of `parent`. Given an author, the commit names them, and the token's
+   * account stays its committer, the one who sent it.
+   */
+  async createCommit(message: string, tree: string, parent: string, author?: { name: string; email: string }): Promise<string> {
+    const { data } = await this.call<{ sha: string }>('POST', '/git/commits', { message, tree, parents: [parent], ...(author ? { author } : {}) });
     return data.sha;
+  }
+
+  /** The newest commits on a branch that touched a path (a file, or everything in a folder). */
+  async history(branch: string, path: string, limit: number): Promise<HistoryEntry[]> {
+    const { data } = await this.call<{ sha: string; html_url: string; commit: { message: string; author: { name: string; date: string } } }[]>(
+      'GET',
+      `/commits?sha=${encodeURIComponent(branch)}&path=${encodeURIComponent(path)}&per_page=${limit}`,
+    );
+    return data.map((entry) => ({ sha: entry.sha, message: entry.commit.message, author: entry.commit.author.name, date: entry.commit.author.date, url: entry.html_url }));
   }
 
   /** The open pull request from `head` into `base`, if there is one. */

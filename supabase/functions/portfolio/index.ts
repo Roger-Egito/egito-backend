@@ -9,12 +9,14 @@
  *   restore    { slug } saves a deleted game back as changes
  *   publish    merges the draft pull request (owner only, green checks only)
  *   analytics  { since } forwards to the collector's /v1/export (owner and admin)
+ *   history    { slug? } the newest commits that changed a game, or any game or setting
+ *   version    { sha, slug? } what one commit changed in the panel's files, before and after
  *
  * It holds the only secrets of the panel (see the README): GITHUB_TOKEN, PORTFOLIO_REPO,
  * COLLECTOR_URL and COLLECTOR_READ_KEY.
  */
 import { createClient } from '@supabase/supabase-js';
-import { commit, content, publish, Refusal, restore, status } from './actions.ts';
+import { commit, content, history, publish, Refusal, restore, status, version } from './actions.ts';
 import { GitHub, GitHubError } from './github.ts';
 import { ACTION_ROLE, atLeast, isAction, isSlug, ROLES, type Role } from './logic.ts';
 import { supabaseStore } from './store.ts';
@@ -94,6 +96,13 @@ Deno.serve(async (request) => {
       case 'restore':
         if (!isSlug(body.slug)) return reply({ error: 'Restore needs a game slug.' }, 400);
         return reply(await restore(gh, store, body.slug));
+      case 'history':
+        if (body.slug !== undefined && !isSlug(body.slug)) return reply({ error: 'slug has to be a game slug.' }, 400);
+        return reply(await history(gh, body.slug));
+      case 'version':
+        if (typeof body.sha !== 'string' || !/^[0-9a-f]{40}$/.test(body.sha)) return reply({ error: 'version needs a commit SHA.' }, 400);
+        if (body.slug !== undefined && !isSlug(body.slug)) return reply({ error: 'slug has to be a game slug.' }, 400);
+        return reply(await version(gh, body.sha, body.slug));
     }
   } catch (error) {
     if (error instanceof Refusal) return reply({ error: error.message, details: error.details }, error.status);

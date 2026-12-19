@@ -14,7 +14,7 @@ export function atLeast(role: Role | null, least: Role): boolean {
   return role !== null && RANK[role] >= RANK[least];
 }
 
-export const ACTIONS = ['content', 'commit', 'status', 'restore', 'publish', 'analytics'] as const;
+export const ACTIONS = ['content', 'commit', 'status', 'restore', 'publish', 'analytics', 'history', 'version'] as const;
 export type Action = (typeof ACTIONS)[number];
 
 /**
@@ -28,6 +28,8 @@ export const ACTION_ROLE: Record<Action, Role> = {
   restore: 'editor',
   publish: 'owner',
   analytics: 'admin',
+  history: 'editor',
+  version: 'editor',
 };
 
 export function isAction(value: unknown): value is Action {
@@ -241,11 +243,66 @@ export function commitMessage(changes: Change[], tree: Map<string, TreeFile>, ti
     lines.length <= 2
       ? lines.map((line, i) => (i === 0 ? line : line[0].toLowerCase() + line.slice(1))).join(' and ')
       : `Update ${lines.length} parts of the site`;
-  const who = [...new Set(changes.map((change) => change.updatedBy).filter((id) => id !== null))]
-    .map((id) => names.get(id))
-    .filter((name) => name)
-    .sort();
+  const who = authorsOf(changes, names);
   return who.length ? `${summary} (${who.join(', ')})` : summary;
+}
+
+/** The names of whoever saved the changes, sorted. `names` maps a user id to the name to show. */
+export function authorsOf(changes: Change[], names: Map<string, string>): string[] {
+  return [...new Set(changes.map((change) => change.updatedBy).filter((id) => id !== null))]
+    .map((id) => names.get(id))
+    .filter((name): name is string => Boolean(name))
+    .sort();
+}
+
+/**
+ * The address commits made for panel members carry as their author's. A .invalid domain
+ * can never be a real one (RFC 2606), so GitHub can't link it to anyone's account.
+ */
+export const PANEL_AUTHOR_EMAIL = 'panel@portfolio.invalid';
+
+// History --------------------------------------------------------------------------------
+
+/** A commit as the history lists it. */
+export interface HistoryEntry {
+  sha: string;
+  message: string;
+  author: string;
+  date: string;
+  url: string;
+}
+
+/**
+ * The repo paths whose commits make up a history: a game's page, cover, clip and folder,
+ * or, with no game, every game and the site's settings.
+ */
+export function historyPaths(slug?: string): string[] {
+  if (slug) return [gamePagePath(slug), `${GAMES_DIR}/${slug}.webp`, `${GAMES_DIR}/${slug}.mp4`, `${GAMES_DIR}/${slug}`];
+  return [GAMES_DIR, 'src/config', BANNER_PATH];
+}
+
+/** Several paths' commit lists as one, newest first, each commit once, at most `limit` long. */
+export function mergeHistory(lists: HistoryEntry[][], limit: number): HistoryEntry[] {
+  const bySha = new Map(lists.flat().map((entry) => [entry.sha, entry]));
+  return [...bySha.values()].sort((a, b) => b.date.localeCompare(a.date)).slice(0, limit);
+}
+
+export type FileStatus = 'added' | 'modified' | 'removed';
+
+/**
+ * The files a commit changed compared to its parent, among those `keep` accepts, sorted.
+ * Trees map paths to files, as GitHub.files() reads them.
+ */
+export function changedBetween(before: Map<string, TreeFile>, after: Map<string, TreeFile>, keep: (path: string) => boolean): { path: string; status: FileStatus }[] {
+  const paths = new Set([...before.keys(), ...after.keys()].filter(keep));
+  return [...paths]
+    .sort()
+    .flatMap((path): { path: string; status: FileStatus }[] => {
+      const was = before.get(path)?.sha;
+      const is = after.get(path)?.sha;
+      if (was === is) return [];
+      return [{ path, status: was === undefined ? 'added' : is === undefined ? 'removed' : 'modified' }];
+    });
 }
 
 /** The name a member goes by in commit messages: their display name, else their email's local part. */

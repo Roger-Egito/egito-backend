@@ -3,9 +3,9 @@
  * in-memory git with GitHub's calls, and an in-memory store in place of Supabase.
  */
 import { beforeEach, describe, expect, test } from 'vitest';
-import { commit, content, type Deletion, type Member, type NewChange, publish, Refusal, restore, status, type Store } from '../supabase/functions/portfolio/actions.ts';
+import { commit, content, type Deletion, history, type Member, type NewChange, publish, Refusal, restore, status, type Store, version } from '../supabase/functions/portfolio/actions.ts';
 import type { GitHubApi, MergeResult, PullRequest } from '../supabase/functions/portfolio/github.ts';
-import { type Change, fromBase64, toBase64, type TreeEntry, type TreeFile, type WorkflowRun } from '../supabase/functions/portfolio/logic.ts';
+import { type Change, fromBase64, PANEL_AUTHOR_EMAIL, toBase64, type TreeEntry, type TreeFile, type WorkflowRun } from '../supabase/functions/portfolio/logic.ts';
 
 const text = (s: string) => toBase64(new TextEncoder().encode(s));
 const untext = (base64: string) => new TextDecoder().decode(fromBase64(base64));
@@ -14,6 +14,7 @@ interface Commit {
   tree: string;
   parents: string[];
   message: string;
+  author?: { name: string; email: string };
 }
 
 /** Just enough of git and GitHub: blobs, trees, commits, branches, merges, pull requests, workflow runs. */
@@ -125,10 +126,33 @@ class FakeGitHub implements GitHubApi {
     }
     return this.addTree(tree);
   }
-  async createCommit(message: string, tree: string, parent: string) {
+  async createCommit(message: string, tree: string, parent: string, author?: { name: string; email: string }) {
     const sha = this.id();
-    this.commits.set(sha, { tree, parents: [parent], message });
+    this.commits.set(sha, { tree, parents: [parent], message, author });
     return sha;
+  }
+  /** Like GitHub's commit list with a path: commits that changed the file, or anything in the folder. Merges are left out. */
+  async history(branch: string, path: string, limit: number) {
+    const under = (file: string) => file === path || file.startsWith(`${path}/`);
+    const touched = (c: Commit) => {
+      const after = this.trees.get(c.tree)!;
+      const before = c.parents[0] ? this.trees.get(this.commits.get(c.parents[0])!.tree)! : new Map<string, TreeFile>();
+      return [...new Set([...after.keys(), ...before.keys()])].filter(under).some((file) => after.get(file)?.sha !== before.get(file)?.sha);
+    };
+    // Ids grow with each object made, so a later commit sorts after an earlier one.
+    return [...this.ancestors(this.branches.get(branch)!)]
+      .sort()
+      .reverse()
+      .map((sha) => [sha, this.commits.get(sha)!] as const)
+      .filter(([, c]) => c.parents.length < 2 && touched(c))
+      .slice(0, limit)
+      .map(([sha, c]) => ({
+        sha,
+        message: c.message,
+        author: c.author?.name ?? 'Roger',
+        date: new Date(Date.UTC(2026, 0, 1) + parseInt(sha, 16) * 60000).toISOString(),
+        url: `https://github.com/${this.repo}/commit/${sha}`,
+      }));
   }
   async openPull(head: string, base: string) {
     const pull = this.pulls.find((p) => p.open && p.head_ref === head && base === 'main');
@@ -264,6 +288,19 @@ describe('content', () => {
 });
 
 describe('commit', () => {
+  test('names the people who saved the changes as its author, with an address no account can have', async () => {
+    store.add('src/content/games/destrua.mdx', 'text', 'new destrua', await shaOf('main', 'src/content/games/destrua.mdx'), 'ed');
+    store.add('src/content/games/hotel-77.mdx', 'text', 'new hotel', await shaOf('main', 'src/content/games/hotel-77.mdx'), 'ana');
+    await commit(gh, store);
+    expect(gh.commits.get(gh.branches.get('draft')!)!.author).toEqual({ name: 'Ana, ed', email: PANEL_AUTHOR_EMAIL });
+  });
+
+  test('leaves the author to GitHub when nobody who saved is still a member', async () => {
+    store.add('src/content/games/destrua.mdx', 'text', 'new destrua', await shaOf('main', 'src/content/games/destrua.mdx'), 'gone');
+    await commit(gh, store);
+    expect(gh.commits.get(gh.branches.get('draft')!)!.author).toBeUndefined();
+  });
+
   test('makes draft from main, commits every saved change once, opens the pull request and clears what it committed', async () => {
     store.add('src/content/games/cursed-blight.mdx', 'text', '---\ntitle: Cursed Blight\n---\n\nGrimmer.', await shaOf('main', 'src/content/games/cursed-blight.mdx'));
     store.add('src/content/games/cursed-blight/chest.webp', 'file', 'chest', null);
@@ -412,6 +449,51 @@ describe('deleting and restoring a game', () => {
     await deleteDestrua();
     gh.write('draft', { 'src/content/games/destrua.mdx': 'remade by hand' });
     await expect(restore(gh, store, 'destrua')).rejects.toThrow(/on the site already/);
+  });
+});
+
+describe('history', () => {
+  beforeEach(() => {
+    gh.branches.set('draft', gh.branches.get('main')!);
+    gh.write('draft', { 'src/content/games/destrua.mdx': '---\ntitle: Destrua\n---\n\nBigger boom.' }, 'Update Destrua page (Ana)');
+    gh.write('draft', { 'package.json': '{"v": 2}\n' }, 'Bump the version');
+    gh.write('draft', { 'src/content/games/destrua/boot.webp': 'b64:' + toBase64(new Uint8Array([9])) }, 'Replace a Destrua picture');
+    gh.write('draft', { 'src/content/games/hotel-77.mdx': 'hotel' }, 'Update Hotel 77 page');
+    gh.write('draft', { 'src/config/theme.json': '{"bg": "#000"}\n' }, 'Update theme colors');
+  });
+
+  test("a game's history lists the commits that changed its page, cover or pictures, newest first", async () => {
+    const result = await history(gh, 'destrua');
+    expect(result.branch).toBe('draft');
+    expect(result.entries.map((entry) => entry.message)).toEqual(['Replace a Destrua picture', 'Update Destrua page (Ana)', 'Initial']);
+    expect(result.more).toBe(false);
+  });
+
+  test("the site's history lists every game and setting change, and none to the code", async () => {
+    const messages = (await history(gh)).entries.map((entry) => entry.message);
+    expect(messages).toEqual(['Update theme colors', 'Update Hotel 77 page', 'Replace a Destrua picture', 'Update Destrua page (Ana)', 'Initial']);
+  });
+
+  test('a version shows a text file before and after, and a picture by its path', async () => {
+    const [picture, page] = (await history(gh, 'destrua')).entries;
+    expect((await version(gh, page.sha)).files).toEqual([
+      { path: 'src/content/games/destrua.mdx', status: 'modified', before: SITE['src/content/games/destrua.mdx'], after: '---\ntitle: Destrua\n---\n\nBigger boom.' },
+    ]);
+    expect((await version(gh, picture.sha)).files).toEqual([{ path: 'src/content/games/destrua/boot.webp', status: 'modified', before: null, after: null }]);
+  });
+
+  test("a game's version holds only that game's files, and leaves out files the panel doesn't edit", async () => {
+    const initial = (await history(gh, 'destrua')).entries.at(-1)!;
+    const files = (await version(gh, initial.sha, 'destrua')).files;
+    expect(files.map((file) => [file.path, file.status])).toEqual([
+      ['src/content/games/destrua.mdx', 'added'],
+      ['src/content/games/destrua.webp', 'added'],
+      ['src/content/games/destrua/boot.webp', 'added'],
+    ]);
+    const all = (await version(gh, initial.sha)).files.map((file) => file.path);
+    expect(all).toContain('src/config/theme.json');
+    expect(all).not.toContain('package.json');
+    expect(all).not.toContain('src/config/tags.ts');
   });
 });
 
