@@ -18,12 +18,13 @@ export const ACTIONS = ['content', 'commit', 'status', 'restore', 'publish', 'an
 export type Action = (typeof ACTIONS)[number];
 
 /**
- * The lowest role allowed to run each action. Editors and Moderators mark their changes
- * ready for review (portfolio_set_ready in the review migration), and an Admin commits them.
+ * The lowest role allowed to run each action. Changes are marked ready, then approved by an
+ * Admin (the review and board migrations), and the Owner publishes them: commit puts the
+ * approved ones on draft, and publish takes draft live once its build check passes.
  */
 export const ACTION_ROLE: Record<Action, Role> = {
   content: 'editor',
-  commit: 'admin',
+  commit: 'owner',
   status: 'editor',
   restore: 'editor',
   publish: 'owner',
@@ -100,6 +101,8 @@ export interface Change {
   baseSha: string | null;
   updatedBy: string | null;
   updatedAt: string;
+  /** When an Admin approved it for publishing, or null. */
+  approvedAt: string | null;
 }
 
 /** A file in a git tree, as the Git Data API lists it. */
@@ -270,15 +273,50 @@ export interface HistoryEntry {
   author: string;
   date: string;
   url: string;
+  /** What the commit changed, in the site history's three groups. Only the site history has it. */
+  touched?: Touched;
 }
 
-/**
- * The repo paths whose commits make up a history: a game's page, cover, clip and folder,
- * or, with no game, every game and the site's settings.
- */
-export function historyPaths(slug?: string): string[] {
-  if (slug) return [gamePagePath(slug), `${GAMES_DIR}/${slug}.webp`, `${GAMES_DIR}/${slug}.mp4`, `${GAMES_DIR}/${slug}`];
-  return [GAMES_DIR, 'src/config', BANNER_PATH];
+/** Which of the panel's groups a commit changed: the site settings, which games, and the code. */
+export interface Touched {
+  settings: boolean;
+  games: string[];
+  code: boolean;
+}
+
+export function touchedBy(paths: string[]): Touched {
+  const games = new Set<string>();
+  let settings = false;
+  let code = false;
+  for (const path of paths) {
+    const game = gameOf(path);
+    if (game) games.add(game);
+    else if (requiredRole(path) !== null) settings = true;
+    else code = true;
+  }
+  return { settings, games: [...games].sort(), code };
+}
+
+/** Code files the history lists without their text. Lock files are machine-written, and a large file is too long to read in a diff. */
+export const CODE_SIZE_LIMIT = 200_000;
+const LOCK_FILE = /(?:^|\/)(?:package-lock\.json|pnpm-lock\.yaml|yarn\.lock|deno\.lock|[^/]+\.lock)$/;
+const BINARY_FILE = /\.(?:png|jpe?g|gif|webp|avif|ico|bmp|mp4|webm|mov|mp3|ogg|wav|pdf|zip|gz|woff2?|ttf|otf|eot|wasm|glb|gltf|bin|psd|blend|unitypackage)$/i;
+
+/** How many code files of one commit get their text. A commit with more (like the first one) lists the rest by name. */
+export const CODE_FILES_LIMIT = 50;
+
+export type Omitted = 'lock' | 'binary' | 'large' | 'many';
+
+export function omittedCode(path: string, size: number | undefined): Omitted | null {
+  if (LOCK_FILE.test(path)) return 'lock';
+  if (BINARY_FILE.test(path)) return 'binary';
+  if ((size ?? 0) > CODE_SIZE_LIMIT) return 'large';
+  return null;
+}
+
+/** The repo paths whose commits make up a game's history: its page, cover, clip and folder. */
+export function historyPaths(slug: string): string[] {
+  return [gamePagePath(slug), `${GAMES_DIR}/${slug}.webp`, `${GAMES_DIR}/${slug}.mp4`, `${GAMES_DIR}/${slug}`];
 }
 
 /** Several paths' commit lists as one, newest first, each commit once, at most `limit` long. */

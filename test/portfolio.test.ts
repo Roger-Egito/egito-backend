@@ -452,6 +452,93 @@ describe('ready for review', () => {
   });
 });
 
+describe('approving and sending back', () => {
+  const PAGE = 'src/content/games/destrua.mdx';
+  const THEME = 'src/config/theme.json';
+  const setReady = (user: string, paths: string[], ready: boolean) => as(user, 'select public.portfolio_set_ready($1, $2)', [paths, ready]);
+  const approve = (user: string, paths: string[], approved: boolean) => as(user, 'select public.portfolio_approve($1, $2)', [paths, approved]);
+  const sendBack = (user: string, paths: string[], note: string | null) => as(user, 'select public.portfolio_send_back($1, $2)', [paths, note]);
+  const row = async (path = PAGE) =>
+    (await db.query<Record<string, unknown>>(
+      `select ready_at is not null as ready, approved_by, approved_at is not null as approved, review_note, noted_by, updated_by, updated_at::text
+        from public.portfolio_changes where path = $1`, [path])).rows[0];
+  const edit = (user: string, content: string) => as(user, 'update public.portfolio_changes set content = $1 where path = $2', [content, PAGE]);
+
+  test('an Admin approves a change marked ready, and an edit takes it back to the start', async () => {
+    await save(EDITOR, PAGE, 'text', 'x');
+    await setReady(EDITOR, [PAGE], true);
+    const before = await row();
+    await approve(ADMIN, [PAGE], true);
+    expect(await row()).toMatchObject({ ready: true, approved: true, approved_by: ADMIN, updated_by: EDITOR, updated_at: before.updated_at });
+    await edit(MODERATOR, 'y');
+    expect(await row()).toMatchObject({ ready: false, approved: false, approved_by: null, updated_by: MODERATOR });
+  });
+
+  test("a change nobody marked ready can't be approved, unless an Admin or the Owner saved it", async () => {
+    await save(EDITOR, PAGE, 'text', 'x');
+    await expect(approve(ADMIN, [PAGE], true)).rejects.toThrow(/marked ready/);
+    await save(ADMIN, THEME, 'text', '{}');
+    await approve(OWNER, [THEME], true);
+    expect(await row(THEME)).toMatchObject({ approved: true, approved_by: OWNER });
+  });
+
+  test('Editors and Moderators neither approve nor send back', async () => {
+    await save(EDITOR, PAGE, 'text', 'x');
+    await setReady(EDITOR, [PAGE], true);
+    for (const user of [EDITOR, MODERATOR]) {
+      await expect(approve(user, [PAGE], true)).rejects.toThrow(/Admin or the Owner/);
+      await expect(sendBack(user, [PAGE], 'no')).rejects.toThrow(/Admin or the Owner/);
+    }
+    await expect(as(VISITOR, 'select public.portfolio_approve($1, true)', [[PAGE]])).rejects.toThrow(/Admin or the Owner/);
+    await expect(as(null, 'select public.portfolio_approve($1, true)', [[PAGE]])).rejects.toThrow(/permission denied/);
+    expect(await row()).toMatchObject({ approved: false, review_note: null });
+  });
+
+  test('taking an approval back, or the ready mark, leaves the change in the works', async () => {
+    await save(EDITOR, PAGE, 'text', 'x');
+    await setReady(EDITOR, [PAGE], true);
+    await approve(ADMIN, [PAGE], true);
+    await approve(ADMIN, [PAGE], false);
+    expect(await row()).toMatchObject({ ready: true, approved: false });
+    await approve(ADMIN, [PAGE], true);
+    await setReady(EDITOR, [PAGE], false);
+    expect(await row()).toMatchObject({ ready: false, approved: false, updated_by: EDITOR });
+  });
+
+  test('a send-back clears ready and approval, and its note stays through edits until the author marks it ready', async () => {
+    await save(EDITOR, PAGE, 'text', 'x');
+    await setReady(EDITOR, [PAGE], true);
+    await approve(ADMIN, [PAGE], true);
+    await sendBack(ADMIN, [PAGE], '  The intro is too long.  ');
+    expect(await row()).toMatchObject({ ready: false, approved: false, review_note: 'The intro is too long.', noted_by: ADMIN, updated_by: EDITOR });
+    await edit(EDITOR, 'shorter');
+    expect(await row()).toMatchObject({ review_note: 'The intro is too long.', noted_by: ADMIN });
+    await setReady(EDITOR, [PAGE], true);
+    expect(await row()).toMatchObject({ ready: true, review_note: null, noted_by: null });
+  });
+
+  test('a send-back without a note still says who sent it back', async () => {
+    await save(EDITOR, PAGE, 'text', 'x');
+    await sendBack(OWNER, [PAGE], '   ');
+    expect(await row()).toMatchObject({ review_note: null, noted_by: OWNER });
+  });
+
+  test("an Admin can't review what they may not save, and nothing changes when one path is refused", async () => {
+    await save(EDITOR, PAGE, 'text', 'x');
+    await setReady(EDITOR, [PAGE], true);
+    await expect(approve(ADMIN, [PAGE, '.github/workflows/deploy.yml'], true)).rejects.toThrow(/can't approve/);
+    expect(await row()).toMatchObject({ approved: false });
+  });
+
+  test('the review columns are set only through these functions', async () => {
+    await save(EDITOR, PAGE, 'text', 'x');
+    for (const column of ['approved_at = now()', 'approved_by = $1', 'review_note = $1::text', 'noted_by = $1', 'noted_at = now()']) {
+      const params = column.includes('$1') ? [column.includes('note =') ? 'hi' : ADMIN] : [];
+      await expect(as(ADMIN, `update public.portfolio_changes set ${column}`, params), column).rejects.toThrow(/permission denied/);
+    }
+  });
+});
+
 // What the Edge Function does with the secret key (supabase/functions/portfolio/store.ts),
 // as the statements the Data API runs for it. This project grants no table to anyone by
 // default, service_role included, so each of these needs its grant.

@@ -3,11 +3,11 @@
  * session, as POST { action, ...arguments }:
  *   content    the files the panel edits, from draft if it exists, else main, and the
  *              schema and stylesheet the draft's last build left on panel-assets
- *   commit     the saved changes as one commit to draft, and the draft pull request.
- *              { paths } commits only the changes to those paths
+ *   commit     the approved changes as one commit to draft, and the draft pull request:
+ *              the first half of publishing (owner only). { paths } commits only those
  *   status     the draft's pull request, checks and changed files
  *   restore    { slug } saves a deleted game back as changes
- *   publish    merges the draft pull request (owner only, green checks only)
+ *   publish    merges the draft pull request: the second half (owner only, green checks only)
  *   analytics  { since } forwards to the collector's /v1/export (owner and admin)
  *   history    { slug? } the newest commits that changed a game, or any game or setting
  *   version    { sha, slug? } what one commit changed in the panel's files, before and after
@@ -102,7 +102,8 @@ Deno.serve(async (request) => {
       case 'version':
         if (typeof body.sha !== 'string' || !/^[0-9a-f]{40}$/.test(body.sha)) return reply({ error: 'version needs a commit SHA.' }, 400);
         if (body.slug !== undefined && !isSlug(body.slug)) return reply({ error: 'slug has to be a game slug.' }, 400);
-        return reply(await version(gh, body.sha, body.slug));
+        if (body.against !== undefined && body.against !== 'parent' && body.against !== 'head') return reply({ error: "against has to be 'parent' or 'head'." }, 400);
+        return reply(await version(gh, body.sha, body.slug, body.against));
     }
   } catch (error) {
     if (error instanceof Refusal) return reply({ error: error.message, details: error.details }, error.status);

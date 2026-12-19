@@ -30,6 +30,11 @@ import {
   isTextPath,
   mergeHistory,
   nameOf,
+  type Omitted,
+  omittedCode,
+  touchedBy,
+  CODE_FILES_LIMIT,
+  type TreeFile,
   ORDER_PATH,
   PANEL_AUTHOR_EMAIL,
   parseOrder,
@@ -167,15 +172,19 @@ export interface CommitResult {
 }
 
 /**
- * Commits the saved changes to draft as one commit: main is merged into draft first (or
- * draft made from main), files that changed since they were opened stop the commit, and
- * the draft → main pull request is opened if it isn't already. Given `only`, it commits
- * just the changes to those paths and leaves the rest saved. Which changes can go without
- * which is the panel's call (groups.ts there), and the draft's build check backs it up.
+ * The first half of publishing: commits the approved changes to draft as one commit. Main
+ * is merged into draft first (or draft made from main), files that changed since they were
+ * opened stop the commit, and the draft → main pull request is opened if it isn't already.
+ * Given `only`, it commits just the changes to those paths and leaves the rest saved, and
+ * refuses any of them that isn't approved. Which changes can go without which is the
+ * panel's call (groups.ts there), and the draft's build check backs it up.
  */
 export async function commit(gh: GitHubApi, store: Store, only?: string[]): Promise<CommitResult> {
   const saved = await store.changes();
-  const { allowed, skipped } = allowedChanges(only ? saved.filter((change) => only.includes(change.path)) : saved);
+  const chosen = only ? saved.filter((change) => only.includes(change.path)) : saved.filter((change) => change.approvedAt !== null);
+  const unapproved = chosen.filter((change) => change.approvedAt === null).map((change) => change.path);
+  if (unapproved.length) throw new Refusal(409, 'Only approved changes can be published.', { files: unapproved });
+  const { allowed, skipped } = allowedChanges(chosen);
   if (allowed.length === 0) return { commit: null, message: null, files: [], skipped, pull: null };
 
   const main = await gh.branchSha(MAIN);
@@ -220,7 +229,7 @@ export async function commit(gh: GitHubApi, store: Store, only?: string[]): Prom
   const restored = createdGames(allowed, tree);
   if (restored.length) await store.forgetDeletions(restored);
 
-  const pull = (await gh.openPull(DRAFT, MAIN)) ?? (await gh.createPull(DRAFT, MAIN, 'Publish the draft', 'Changes saved in the admin panel. Publish from the panel once checks pass.'));
+  const pull = (await gh.openPull(DRAFT, MAIN)) ?? (await openDraftPull(gh));
   await store.clear(allowed);
   return { commit: sha, message, files, skipped, pull: { number: pull.number, url: pull.html_url } };
 }
@@ -251,38 +260,86 @@ export interface HistoryResult {
   more: boolean;
 }
 
-/** The newest commits that changed a game's files, or, with no game, any game or setting. */
+/** How many of GitHub's calls the site history makes at once, one per commit, to learn what each changed. */
+const TOUCHED_AT_ONCE = 8;
+
+/**
+ * The newest commits that changed a game's files, or, with no game, every commit on the
+ * branch, each with what it changed: the site settings, which games, and the code.
+ */
 export async function history(gh: GitHubApi, slug?: string): Promise<HistoryResult> {
   const { branch } = await workingBranch(gh);
-  const lists = await Promise.all(historyPaths(slug).map((path) => gh.history(branch, path, HISTORY_LIMIT)));
-  const entries = mergeHistory(lists, HISTORY_LIMIT);
-  return { branch, entries, more: lists.some((list) => list.length === HISTORY_LIMIT) };
+  if (slug) {
+    const lists = await Promise.all(historyPaths(slug).map((path) => gh.history(branch, path, HISTORY_LIMIT)));
+    return { branch, entries: mergeHistory(lists, HISTORY_LIMIT), more: lists.some((list) => list.length === HISTORY_LIMIT) };
+  }
+  const listed = await gh.history(branch, null, HISTORY_LIMIT);
+  const entries = await inBatches(listed, TOUCHED_AT_ONCE, async (entry) => ({ ...entry, touched: touchedBy(await gh.touched(entry.sha)) }));
+  return { branch, entries, more: listed.length === HISTORY_LIMIT };
+}
+
+/** `work` on every item, at most `size` at a time, in order. */
+async function inBatches<T, R>(items: T[], size: number, work: (item: T) => Promise<R>): Promise<R[]> {
+  const results: R[] = [];
+  for (let start = 0; start < items.length; start += size) results.push(...(await Promise.all(items.slice(start, start + size).map(work))));
+  return results;
 }
 
 export interface VersionFile {
   path: string;
-  status: FileStatus;
-  /** A text file's content before and after the commit. Null for media, or where it didn't exist. */
+  /** Against the parent, what the commit did. Against now, what has happened to the file since. */
+  status: FileStatus | 'unchanged';
+  /** A text file's content on each side. Null for media, omitted code, or where it didn't exist. */
   before: string | null;
   after: string | null;
+  /** Why a code file's text was left out. */
+  omitted?: Omitted;
 }
 
+export interface VersionResult {
+  sha: string;
+  parent: string | null;
+  /** The commit on the left: the parent, or the commit itself when compared with now. */
+  base: string | null;
+  /** The commit on the right: the commit itself, or the branch's head when compared with now. */
+  head: string;
+  files: VersionFile[];
+}
+
+const statusBetween = (before?: TreeFile, after?: TreeFile): VersionFile['status'] =>
+  before && after ? (before.sha === after.sha ? 'unchanged' : 'modified') : after ? 'added' : before ? 'removed' : 'unchanged';
+
 /**
- * What one commit changed in the files the panel edits (only a game's, given its slug),
- * compared to the commit before it.
+ * The files one commit changed (only a game's, given its slug), code included, and their
+ * text on each side. Against 'parent', the sides are before and after the commit. Against
+ * 'head', they are the commit and the branch as it is now, so the panel can show what
+ * restoring would bring back.
  */
-export async function version(gh: GitHubApi, sha: string, slug?: string): Promise<{ sha: string; parent: string | null; files: VersionFile[] }> {
+export async function version(gh: GitHubApi, sha: string, slug?: string, against: 'parent' | 'head' = 'parent'): Promise<VersionResult> {
   const [parent = null] = (await gh.commit(sha)).parents;
-  const [after, before] = await Promise.all([gh.files(sha), parent ? gh.files(parent) : new Map()]);
-  const keep = (path: string) => requiredRole(path) !== null && (!slug || gameOf(path) === slug);
-  const text = async (tree: Map<string, { sha: string }>, path: string) => {
-    const file = tree.get(path);
-    return file && isTextPath(path) ? decodeText(await gh.blob(file.sha)) : null;
-  };
+  const head = against === 'head' ? (await workingBranch(gh)).sha : null;
+  const [commitTree, parentTree, laterTree] = await Promise.all([gh.files(sha), parent ? gh.files(parent) : new Map<string, TreeFile>(), head && head !== sha ? gh.files(head) : null]);
+  // Compared with now, the latest commit is its own "now", so every file reads the same.
+  const headTree = head ? (laterTree ?? commitTree) : null;
+  const [left, right] = headTree ? [commitTree, headTree] : [parentTree, commitTree];
+  const keep = (path: string) => !slug || gameOf(path) === slug;
+  let codeFiles = 0;
   const files = await Promise.all(
-    changedBetween(before, after, keep).map(async ({ path, status }) => ({ path, status, before: await text(before, path), after: await text(after, path) })),
+    changedBetween(parentTree, commitTree, keep).map(async ({ path, status }): Promise<VersionFile> => {
+      const [before, after] = [left.get(path), right.get(path)];
+      const code = requiredRole(path) === null;
+      let omitted = code ? omittedCode(path, Math.max(before?.size ?? 0, after?.size ?? 0)) : null;
+      if (code && !omitted && ++codeFiles > CODE_FILES_LIMIT) omitted = 'many';
+      const readable = code ? !omitted : isTextPath(path);
+      const read = async (file?: TreeFile) => (file && readable ? decodeText(await gh.blob(file.sha)) : null);
+      let [beforeText, afterText] = await Promise.all([read(before), read(after)]);
+      // A code file with no telling extension can still be binary.
+      if (code && [beforeText, afterText].some((text) => text?.includes('\u0000'))) [beforeText, afterText, omitted] = [null, null, 'binary'];
+      const file: VersionFile = { path, status: headTree ? statusBetween(before, after) : status, before: beforeText, after: afterText };
+      return omitted ? { ...file, omitted } : file;
+    }),
   );
-  return { sha, parent, files };
+  return { sha, parent, base: headTree ? sha : parent, head: head ?? sha, files };
 }
 
 // status -----------------------------------------------------------------------------
@@ -312,9 +369,20 @@ export async function status(gh: GitHubApi): Promise<StatusResult> {
 // publish ----------------------------------------------------------------------------
 
 /** Merges the draft pull request into main, only once its checks are green. */
+const openDraftPull = (gh: GitHubApi) =>
+  gh.createPull(DRAFT, MAIN, 'Publish the draft', 'Changes saved in the admin panel. Publish from the panel once checks pass.');
+
+/**
+ * The second half of publishing: merges draft into main, only at a head whose checks
+ * passed. A draft with no pull request (code pushed to it by hand) gets one first.
+ */
 export async function publish(gh: GitHubApi): Promise<{ merged: string; pull: number }> {
-  const pull = await gh.openPull(DRAFT, MAIN);
-  if (!pull) throw new Refusal(409, 'There is nothing to publish.');
+  let pull = await gh.openPull(DRAFT, MAIN);
+  if (!pull) {
+    if (!(await gh.branchSha(DRAFT)) || (await gh.changedFiles(MAIN, DRAFT)).length === 0) throw new Refusal(409, 'There is nothing to publish.');
+    await openDraftPull(gh);
+    pull = (await gh.openPull(DRAFT, MAIN))!;
+  }
   const state = checksState(await gh.latestRun(CHECKS_WORKFLOW, pull.head.sha));
   if (state !== 'success') {
     throw new Refusal(409, state === 'pending' ? 'Checks are still running.' : state === 'missing' ? 'Checks haven\'t run on the draft yet.' : 'Checks failed on the draft.', { checks: state });

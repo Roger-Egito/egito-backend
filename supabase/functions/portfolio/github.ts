@@ -116,12 +116,18 @@ export class GitHub {
   }
 
   /** The newest commits on a branch that touched a path (a file, or everything in a folder). */
-  async history(branch: string, path: string, limit: number): Promise<HistoryEntry[]> {
+  async history(branch: string, path: string | null, limit: number): Promise<HistoryEntry[]> {
     const { data } = await this.call<{ sha: string; html_url: string; commit: { message: string; author: { name: string; date: string } } }[]>(
       'GET',
-      `/commits?sha=${encodeURIComponent(branch)}&path=${encodeURIComponent(path)}&per_page=${limit}`,
+      `/commits?sha=${encodeURIComponent(branch)}${path === null ? '' : `&path=${encodeURIComponent(path)}`}&per_page=${limit}`,
     );
     return data.map((entry) => ({ sha: entry.sha, message: entry.commit.message, author: entry.commit.author.name, date: entry.commit.author.date, url: entry.html_url }));
+  }
+
+  /** The paths a commit changed, compared to its first parent. GitHub lists the first 300. */
+  async touched(sha: string): Promise<string[]> {
+    const { data } = await this.call<{ files?: { filename: string }[] }>('GET', `/commits/${sha}`);
+    return (data.files ?? []).map((file) => file.filename);
   }
 
   /** The open pull request from `head` into `base`, if there is one. */

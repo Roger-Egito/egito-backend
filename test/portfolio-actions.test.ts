@@ -51,7 +51,10 @@ class FakeGitHub implements GitHubApi {
     const tree = new Map(parent ? this.trees.get(this.commits.get(parent)!.tree)! : []);
     for (const [path, value] of Object.entries(files)) {
       if (value === null) tree.delete(path);
-      else tree.set(path, { path, mode: '100644', sha: this.addBlob(value.startsWith('b64:') ? value.slice(4) : text(value)) });
+      else {
+        const base64 = value.startsWith('b64:') ? value.slice(4) : text(value);
+        tree.set(path, { path, mode: '100644', sha: this.addBlob(base64), size: fromBase64(base64).length });
+      }
     }
     const sha = this.id();
     this.commits.set(sha, { tree: this.addTree(tree), parents: parent ? [parent] : [], message });
@@ -131,14 +134,18 @@ class FakeGitHub implements GitHubApi {
     this.commits.set(sha, { tree, parents: [parent], message, author });
     return sha;
   }
-  /** Like GitHub's commit list with a path: commits that changed the file, or anything in the folder. Merges are left out. */
-  async history(branch: string, path: string, limit: number) {
-    const under = (file: string) => file === path || file.startsWith(`${path}/`);
-    const touched = (c: Commit) => {
-      const after = this.trees.get(c.tree)!;
-      const before = c.parents[0] ? this.trees.get(this.commits.get(c.parents[0])!.tree)! : new Map<string, TreeFile>();
-      return [...new Set([...after.keys(), ...before.keys()])].filter(under).some((file) => after.get(file)?.sha !== before.get(file)?.sha);
-    };
+  private changedIn(c: Commit) {
+    const after = this.trees.get(c.tree)!;
+    const before = c.parents[0] ? this.trees.get(this.commits.get(c.parents[0])!.tree)! : new Map<string, TreeFile>();
+    return [...new Set([...after.keys(), ...before.keys()])].filter((file) => after.get(file)?.sha !== before.get(file)?.sha).sort();
+  }
+  async touched(sha: string) {
+    return this.changedIn(this.commits.get(sha)!);
+  }
+  /** Like GitHub's commit list: with a path, commits that changed the file or anything in the folder. Merges are left out. */
+  async history(branch: string, path: string | null, limit: number) {
+    const under = (file: string) => path === null || file === path || file.startsWith(`${path}/`);
+    const touched = (c: Commit) => this.changedIn(c).some(under);
     // Ids grow with each object made, so a later commit sorts after an earlier one.
     return [...this.ancestors(this.branches.get(branch)!)]
       .sort()
@@ -171,8 +178,12 @@ class FakeGitHub implements GitHubApi {
   async latestRun(_workflow: string, sha: string) {
     return this.runs.get(sha);
   }
-  async changedFiles() {
-    return [{ path: 'src/content/games/destrua.mdx', status: 'modified' }];
+  async changedFiles(base: string, head: string) {
+    const [before, after] = await Promise.all([this.files(this.branches.get(base)!), this.files(this.branches.get(head)!)]);
+    return [...new Set([...before.keys(), ...after.keys()])]
+      .filter((path) => before.get(path)?.sha !== after.get(path)?.sha)
+      .sort()
+      .map((path) => ({ path, status: !before.has(path) ? 'added' : !after.has(path) ? 'removed' : 'modified' }));
   }
 }
 
@@ -188,10 +199,11 @@ class FakeStore implements Store {
   /** Who saves through save(), as the session would stamp it. */
   caller = 'ed';
 
-  add(path: string, kind: Change['kind'], value: string | null, baseSha: string | null, updatedBy = 'ana') {
+  /** A saved change, approved unless `approved` is false. */
+  add(path: string, kind: Change['kind'], value: string | null, baseSha: string | null, updatedBy = 'ana', approved = true) {
     if (kind === 'file') this.uploads.set(path, new TextEncoder().encode(value!));
     this.rows = this.rows.filter((r) => r.path !== path);
-    this.rows.push({ path, kind, content: kind === 'text' ? value : null, baseSha, updatedBy, updatedAt: `t${++this.clock}` });
+    this.rows.push({ path, kind, content: kind === 'text' ? value : null, baseSha, updatedBy, updatedAt: `t${++this.clock}`, approvedAt: approved ? 'approved' : null });
   }
 
   async changes() {
@@ -212,7 +224,7 @@ class FakeStore implements Store {
     for (const u of uploads) this.uploads.set(u.path, u.bytes);
     for (const c of changes) {
       this.rows = this.rows.filter((r) => r.path !== c.path);
-      this.rows.push({ ...c, updatedBy: this.caller, updatedAt: `t${++this.clock}` });
+      this.rows.push({ ...c, updatedBy: this.caller, updatedAt: `t${++this.clock}`, approvedAt: null });
     }
   }
   async clear(changes: Change[]) {
@@ -288,6 +300,25 @@ describe('content', () => {
 });
 
 describe('commit', () => {
+  test('commits only approved changes, and leaves the rest saved', async () => {
+    store.add('src/content/games/destrua.mdx', 'text', 'new destrua', await shaOf('main', 'src/content/games/destrua.mdx'));
+    store.add('src/content/games/hotel-77.mdx', 'text', 'new hotel', await shaOf('main', 'src/content/games/hotel-77.mdx'), 'ed', false);
+    const result = await commit(gh, store);
+    expect(result.files).toEqual(['src/content/games/destrua.mdx']);
+    expect(gh.filesAt('draft')['src/content/games/hotel-77.mdx']).toBe(SITE['src/content/games/hotel-77.mdx']);
+    expect(store.rows.map((row) => row.path)).toEqual(['src/content/games/hotel-77.mdx']);
+  });
+
+  test('refuses a chosen change that is not approved, and commits nothing', async () => {
+    store.add('src/content/games/destrua.mdx', 'text', 'new destrua', await shaOf('main', 'src/content/games/destrua.mdx'));
+    store.add('src/content/games/hotel-77.mdx', 'text', 'new hotel', await shaOf('main', 'src/content/games/hotel-77.mdx'), 'ed', false);
+    const refused = commit(gh, store, ['src/content/games/destrua.mdx', 'src/content/games/hotel-77.mdx']);
+    await expect(refused).rejects.toBeInstanceOf(Refusal);
+    await expect(refused).rejects.toMatchObject({ details: { files: ['src/content/games/hotel-77.mdx'] } });
+    expect(gh.branches.has('draft')).toBe(false);
+    expect(store.rows).toHaveLength(2);
+  });
+
   test('names the people who saved the changes as its author, with an address no account can have', async () => {
     store.add('src/content/games/destrua.mdx', 'text', 'new destrua', await shaOf('main', 'src/content/games/destrua.mdx'), 'ed');
     store.add('src/content/games/hotel-77.mdx', 'text', 'new hotel', await shaOf('main', 'src/content/games/hotel-77.mdx'), 'ana');
@@ -429,6 +460,9 @@ describe('deleting and restoring a game', () => {
     expect(restored.files).toEqual(['src/content/games/destrua.mdx', 'src/content/games/destrua.webp', 'src/content/games/destrua/boot.webp', 'src/content/games/order.json']);
     expect(store.rows.find((r) => r.path === 'src/content/games/order.json')!.content).toBe('[\n  "cursed-blight",\n  "destrua",\n  "hotel-77"\n]\n');
     expect([...store.uploads.get('src/content/games/destrua.webp')!]).toEqual([1, 2, 3]);
+    // A restore is saved like any edit, so it waits for approval.
+    expect((await commit(gh, store)).files).toEqual([]);
+    for (const row of store.rows) row.approvedAt = 'approved';
 
     const result = await commit(gh, store);
     expect(result.message).toBe('Reorder games and add Destrua page (Ana)');
@@ -469,9 +503,53 @@ describe('history', () => {
     expect(result.more).toBe(false);
   });
 
-  test("the site's history lists every game and setting change, and none to the code", async () => {
-    const messages = (await history(gh)).entries.map((entry) => entry.message);
-    expect(messages).toEqual(['Update theme colors', 'Update Hotel 77 page', 'Replace a Destrua picture', 'Update Destrua page (Ana)', 'Initial']);
+  test("the site's history lists every commit, with the settings, games and code each one changed", async () => {
+    const entries = (await history(gh)).entries;
+    expect(entries.map((entry) => [entry.message, entry.touched])).toEqual([
+      ['Update theme colors', { settings: true, games: [], code: false }],
+      ['Update Hotel 77 page', { settings: false, games: ['hotel-77'], code: false }],
+      ['Replace a Destrua picture', { settings: false, games: ['destrua'], code: false }],
+      ['Bump the version', { settings: false, games: [], code: true }],
+      ['Update Destrua page (Ana)', { settings: false, games: ['destrua'], code: false }],
+      ['Initial', { settings: true, games: ['cursed-blight', 'destrua', 'hotel-77'], code: true }],
+    ]);
+  });
+
+  test("a game's history doesn't say what each commit touched", async () => {
+    expect((await history(gh, 'destrua')).entries.every((entry) => entry.touched === undefined)).toBe(true);
+  });
+
+  test('a version shows code files with their text, and leaves out the text of lock files and binaries', async () => {
+    gh.write('draft', { 'src/scripts/a.ts': 'one', 'package-lock.json': '{}', 'public/logo.png': 'b64:' + toBase64(new Uint8Array([1])), 'notes': 'a\u0000b' }, 'Code');
+    const files = (await version(gh, gh.branches.get('draft')!)).files;
+    expect(files).toEqual([
+      { path: 'notes', status: 'added', before: null, after: null, omitted: 'binary' },
+      { path: 'package-lock.json', status: 'added', before: null, after: null, omitted: 'lock' },
+      { path: 'public/logo.png', status: 'added', before: null, after: null, omitted: 'binary' },
+      { path: 'src/scripts/a.ts', status: 'added', before: null, after: 'one' },
+    ]);
+  });
+
+  test('a large code file, or one past the limit in a commit, is listed without its text', async () => {
+    const many = Object.fromEntries(Array.from({ length: 51 }, (_, i) => [`src/many/${String(i).padStart(2, '0')}.ts`, 'x']));
+    gh.write('draft', { ...many, 'src/big.ts': 'x'.repeat(200_001) }, 'Lots');
+    const files = (await version(gh, gh.branches.get('draft')!)).files;
+    expect(files.find((file) => file.path === 'src/big.ts')!.omitted).toBe('large');
+    expect(files.filter((file) => file.omitted === 'many').map((file) => file.path)).toEqual(['src/many/50.ts']);
+  });
+
+  test("compared with now, a version's files are as the commit left them, and as the branch has them", async () => {
+    const page = (await history(gh, 'destrua')).entries[1];
+    gh.write('draft', { 'src/content/games/destrua.mdx': 'Now.' }, 'Later');
+    const result = await version(gh, page.sha, undefined, 'head');
+    expect(result.base).toBe(page.sha);
+    expect(result.head).toBe(gh.branches.get('draft'));
+    expect(result.files).toEqual([{ path: 'src/content/games/destrua.mdx', status: 'modified', before: '---\ntitle: Destrua\n---\n\nBigger boom.', after: 'Now.' }]);
+    const latest = await version(gh, gh.branches.get('draft')!, undefined, 'head');
+    expect(latest.base).toBe(latest.head);
+    expect(latest.files.map((file) => file.status)).toEqual(['unchanged']);
+    const theme = (await history(gh)).entries.find((entry) => entry.message === 'Update theme colors')!;
+    expect((await version(gh, theme.sha, undefined, 'head')).files.map((file) => file.status)).toEqual(['unchanged']);
   });
 
   test('a version shows a text file before and after, and a picture by its path', async () => {
@@ -482,7 +560,7 @@ describe('history', () => {
     expect((await version(gh, picture.sha)).files).toEqual([{ path: 'src/content/games/destrua/boot.webp', status: 'modified', before: null, after: null }]);
   });
 
-  test("a game's version holds only that game's files, and leaves out files the panel doesn't edit", async () => {
+  test("a game's version holds only that game's files, and the site's holds the code too", async () => {
     const initial = (await history(gh, 'destrua')).entries.at(-1)!;
     const files = (await version(gh, initial.sha, 'destrua')).files;
     expect(files.map((file) => [file.path, file.status])).toEqual([
@@ -492,8 +570,8 @@ describe('history', () => {
     ]);
     const all = (await version(gh, initial.sha)).files.map((file) => file.path);
     expect(all).toContain('src/config/theme.json');
-    expect(all).not.toContain('package.json');
-    expect(all).not.toContain('src/config/tags.ts');
+    expect(all).toContain('package.json');
+    expect(all).toContain('src/config/tags.ts');
   });
 });
 
@@ -529,6 +607,16 @@ describe('status and publish', () => {
     gh.runs.set(head, { status: 'completed', conclusion: 'failure', html_url: '' });
     await expect(publish(gh)).rejects.toThrow(/failed/);
     expect(gh.merges).toEqual([]);
+  });
+
+  test('publish opens the pull request for a draft pushed by hand, and finds nothing to publish when draft matches main', async () => {
+    gh.branches.set('draft', gh.branches.get('main')!);
+    await expect(publish(gh)).rejects.toThrow(/nothing to publish/);
+    const head = gh.write('draft', { 'src/config/tags.ts': 'export const tags = ["new"];\n' }, 'Add a tag');
+    gh.runs.set(head, { status: 'completed', conclusion: 'success', html_url: '' });
+    const result = await publish(gh);
+    expect(result.pull).toBe(1);
+    expect(gh.merges).toEqual([{ number: 1, sha: head }]);
   });
 
   test('publish merges the pull request at the head whose checks passed', async () => {

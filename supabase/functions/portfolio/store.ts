@@ -17,6 +17,7 @@ interface ChangeRow {
   base_sha: string | null;
   updated_by: string | null;
   updated_at: string;
+  approved_at: string | null;
 }
 
 function fail(what: string, error: { message: string } | null): asserts error is null {
@@ -26,7 +27,7 @@ function fail(what: string, error: { message: string } | null): asserts error is
 export function supabaseStore(asUser: SupabaseClient, admin: SupabaseClient): Store {
   return {
     async changes() {
-      const { data, error } = await asUser.from('portfolio_changes').select('path, kind, content, base_sha, updated_by, updated_at');
+      const { data, error } = await asUser.from('portfolio_changes').select('path, kind, content, base_sha, updated_by, updated_at, approved_at');
       fail('Reading saved changes', error);
       return (data as ChangeRow[]).map((row): Change => ({
         path: row.path,
@@ -35,6 +36,7 @@ export function supabaseStore(asUser: SupabaseClient, admin: SupabaseClient): St
         baseSha: row.base_sha,
         updatedBy: row.updated_by,
         updatedAt: row.updated_at,
+        approvedAt: row.approved_at,
       }));
     },
 

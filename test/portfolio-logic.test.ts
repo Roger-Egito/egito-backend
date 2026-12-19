@@ -36,6 +36,7 @@ const change = (path: string, kind: Change['kind'] = 'text', extra: Partial<Chan
   baseSha: null,
   updatedBy: 'ana',
   updatedAt: '2026-11-26T10:00:00Z',
+  approvedAt: null,
   ...extra,
 });
 const treeOf = (files: Record<string, string>) =>
@@ -50,11 +51,11 @@ describe('roles and actions', () => {
     expect(atLeast(null, 'editor')).toBe(false);
   });
 
-  test('every member restores, owner and admin commit and read analytics, only the owner publishes', () => {
+  test('every member restores, owner and admin read analytics, only the owner commits and publishes', () => {
     const can = (role: 'owner' | 'admin' | 'moderator' | 'editor') =>
       Object.entries(ACTION_ROLE).filter(([, least]) => atLeast(role, least)).map(([action]) => action).sort();
     expect(can('owner')).toEqual(['analytics', 'commit', 'content', 'history', 'publish', 'restore', 'status', 'version']);
-    expect(can('admin')).toEqual(['analytics', 'commit', 'content', 'history', 'restore', 'status', 'version']);
+    expect(can('admin')).toEqual(['analytics', 'content', 'history', 'restore', 'status', 'version']);
     expect(can('moderator')).toEqual(['content', 'history', 'restore', 'status', 'version']);
     expect(can('editor')).toEqual(['content', 'history', 'restore', 'status', 'version']);
   });
