@@ -11,6 +11,7 @@ import { freshDb } from './db.ts';
 const PATHS = [
   // Games
   'src/content/games/order.json',
+  'src/content/games/hero.json',
   'src/content/games/cursed-blight.mdx',
   'src/content/games/cursed-blight.webp',
   'src/content/games/cursed-blight.mp4',
@@ -34,6 +35,8 @@ const PATHS = [
   'src/config/private.ts',
   'src/config/tags.json',
   'src/assets/hero/destrua-720.mp4',
+  'src/config/hero.json',
+  'src/content/games/hero.json.mdx',
   'src/assets/banner.png',
   'src/content/games/cursed-blight.png',
   'src/content/games/cursed-blight.json',

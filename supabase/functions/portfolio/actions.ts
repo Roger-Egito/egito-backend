@@ -36,6 +36,7 @@ import {
   CODE_FILES_LIMIT,
   type TreeFile,
   ORDER_PATH,
+  heroReady,
   PANEL_AUTHOR_EMAIL,
   parseOrder,
   requiredRole,
@@ -128,6 +129,8 @@ export interface ContentResult {
   media: { path: string; sha: string; size: number | undefined }[];
   /** Null until the draft's build check has run once. */
   assets: PanelAssets | null;
+  /** The games with encoded hero clips, which the hero can play. */
+  heroReady: string[];
 }
 
 /** What the draft's last successful build left for the panel (see ASSETS). */
@@ -158,7 +161,7 @@ export async function content(gh: GitHubApi): Promise<ContentResult> {
   const media = [...tree.values()]
     .filter((file) => !isTextPath(file.path) && requiredRole(file.path) !== null)
     .map((file) => ({ path: file.path, sha: file.sha, size: file.size }));
-  return { branch, sha, files, media, assets };
+  return { branch, sha, files, media, assets, heroReady: heroReady(tree.keys()) };
 }
 
 // commit -----------------------------------------------------------------------------

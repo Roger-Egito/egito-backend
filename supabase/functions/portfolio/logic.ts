@@ -39,6 +39,10 @@ export function isAction(value: unknown): value is Action {
 
 export const GAMES_DIR = 'src/content/games';
 export const ORDER_PATH = `${GAMES_DIR}/order.json`;
+/** The games that play behind the hero. Any member may change it, like the order, so deleting a game can take it out. */
+export const HERO_PATH = `${GAMES_DIR}/hero.json`;
+/** The hero's encoded clips, <slug>-<height>.mp4. The repo's encode script writes them, never the panel. */
+const HERO_CLIP = /^src\/assets\/hero\/([a-z0-9]+(?:-[a-z0-9]+)*)-\d+\.mp4$/;
 export const CONFIG_PATHS = ['src/config/theme.json', 'src/config/site.json', 'src/config/cvs.json'] as const;
 export const BANNER_PATH = 'src/assets/banner.webp';
 
@@ -54,7 +58,7 @@ const CV = /^public\/[A-Za-z0-9]+(?:[_-][A-Za-z0-9]+)*\.pdf$/;
  * both on the same paths so they can't drift apart.
  */
 export function requiredRole(path: string): Role | null {
-  if (path === ORDER_PATH || GAME_FILE.test(path) || GAME_MEDIA.test(path)) return 'editor';
+  if (path === ORDER_PATH || path === HERO_PATH || GAME_FILE.test(path) || GAME_MEDIA.test(path)) return 'editor';
   if ((CONFIG_PATHS as readonly string[]).includes(path) || path === BANNER_PATH || CV.test(path)) return 'admin';
   return null;
 }
@@ -62,6 +66,16 @@ export function requiredRole(path: string): Role | null {
 /** The game a path belongs to (its page, cover, clip or folder), or null. */
 export function gameOf(path: string): string | null {
   return GAME_FILE.exec(path)?.[1] ?? GAME_MEDIA.exec(path)?.[1] ?? null;
+}
+
+/** The games with encoded hero clips, the ones hero.json can list. */
+export function heroReady(paths: Iterable<string>): string[] {
+  const slugs = new Set<string>();
+  for (const path of paths) {
+    const slug = HERO_CLIP.exec(path)?.[1];
+    if (slug) slugs.add(slug);
+  }
+  return [...slugs].sort();
 }
 
 export const isSlug = (value: unknown): value is string => typeof value === 'string' && new RegExp(`^${SLUG}$`).test(value);
@@ -229,6 +243,7 @@ export function commitMessage(changes: Change[], tree: Map<string, TreeFile>, ti
       continue;
     }
     if (change.path === ORDER_PATH) parts.set('order', 'Reorder games');
+    else if (change.path === HERO_PATH) parts.set('hero', 'Change the hero games');
     else if (change.path === 'src/config/theme.json') parts.set('theme', 'Update theme colors');
     else if (change.path === 'src/config/site.json') parts.set('site', 'Update site info');
     else if (change.path === BANNER_PATH) parts.set('banner', 'Update header background');

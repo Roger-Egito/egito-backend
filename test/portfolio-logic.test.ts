@@ -15,9 +15,11 @@ import {
   fromBase64,
   gameFiles,
   gameOf,
+  heroReady,
   insertAt,
   isAction,
   isEditableText,
+  requiredRole,
   isSlug,
   mergeHistory,
   nameOf,
@@ -73,7 +75,13 @@ describe('paths', () => {
     expect(gameOf('src/content/games/cursed-blight.mp4')).toBe('cursed-blight');
     expect(gameOf('src/content/games/cursed-blight/chest.webp')).toBe('cursed-blight');
     expect(gameOf('src/content/games/order.json')).toBe(null);
+    expect(gameOf('src/content/games/hero.json')).toBe(null);
     expect(gameOf('src/config/theme.json')).toBe(null);
+  });
+
+  test('any member may change the hero games, like the order', () => {
+    expect(requiredRole('src/content/games/hero.json')).toBe('editor');
+    expect(requiredRole('src/content/games/order.json')).toBe('editor');
   });
 
   test("a game's files are its page, cover, clip and folder, not a game with a longer slug", () => {
@@ -178,6 +186,21 @@ describe('the order', () => {
   });
 });
 
+describe('hero clips', () => {
+  test('the games with encoded clips, once each, and nothing else in the folder', () => {
+    expect(
+      heroReady([
+        'src/assets/hero/hotel-77-480.mp4',
+        'src/assets/hero/hotel-77-1080.mp4',
+        'src/assets/hero/cursed-blight-720.mp4',
+        'src/assets/hero/notes.txt',
+        'src/assets/hero/deep/destrua-720.mp4',
+        'src/content/games/destrua-720.mp4',
+      ]),
+    ).toEqual(['cursed-blight', 'hotel-77']);
+  });
+});
+
 describe('commit messages', () => {
   const names = new Map([['ana', 'Ana'], ['ed', 'Ed']]);
   const titles = new Map([['cursed-blight', 'Cursed Blight'], ['destrua', 'Destrua']]);
@@ -191,6 +214,10 @@ describe('commit messages', () => {
   test('two parts by two people', () => {
     const changes = [change('src/content/games/destrua.mdx', 'delete', { updatedBy: 'ed' }), change('src/content/games/order.json')];
     expect(commitMessage(changes, tree, titles, names)).toBe('Reorder games and delete Destrua page (Ana, Ed)');
+  });
+
+  test('the hero games', () => {
+    expect(commitMessage([change('src/content/games/hero.json')], tree, titles, names)).toBe('Change the hero games (Ana)');
   });
 
   test('a new game, by slug when it has no title', () => {
