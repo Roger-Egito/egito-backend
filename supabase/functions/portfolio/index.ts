@@ -11,12 +11,13 @@
  *   analytics  { since } forwards to the collector's /v1/export (owner and admin)
  *   history    { slug? } the newest commits that changed a game, or any game or setting
  *   version    { sha, slug? } what one commit changed in the panel's files, before and after
+ *   pending    { paths } those files on main and on draft: what going live would change
  *
  * It holds the only secrets of the panel (see the README): GITHUB_TOKEN, PORTFOLIO_REPO,
  * COLLECTOR_URL and COLLECTOR_READ_KEY.
  */
 import { createClient } from '@supabase/supabase-js';
-import { commit, content, history, publish, Refusal, restore, status, version } from './actions.ts';
+import { commit, content, history, pending, publish, Refusal, restore, status, version } from './actions.ts';
 import { GitHub, GitHubError } from './github.ts';
 import { ACTION_ROLE, atLeast, isAction, isSlug, ROLES, type Role } from './logic.ts';
 import { supabaseStore } from './store.ts';
@@ -91,6 +92,11 @@ Deno.serve(async (request) => {
       }
       case 'status':
         return reply(await status(gh));
+      case 'pending': {
+        const paths = body.paths;
+        if (!(Array.isArray(paths) && paths.every((path) => typeof path === 'string'))) return reply({ error: 'paths has to be a list of file paths.' }, 400);
+        return reply(await pending(gh, paths as string[]));
+      }
       case 'publish':
         return reply(await publish(gh));
       case 'restore':

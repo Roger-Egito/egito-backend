@@ -3,7 +3,7 @@
  * in-memory git with GitHub's calls, and an in-memory store in place of Supabase.
  */
 import { beforeEach, describe, expect, test } from 'vitest';
-import { commit, content, type Deletion, history, type Member, type NewChange, publish, Refusal, restore, status, type Store, version } from '../supabase/functions/portfolio/actions.ts';
+import { commit, content, type Deletion, history, type Member, type NewChange, pending, publish, Refusal, restore, status, type Store, version } from '../supabase/functions/portfolio/actions.ts';
 import type { GitHubApi, MergeResult, PullRequest } from '../supabase/functions/portfolio/github.ts';
 import { type Change, fromBase64, PANEL_AUTHOR_EMAIL, toBase64, type TreeEntry, type TreeFile, type WorkflowRun } from '../supabase/functions/portfolio/logic.ts';
 
@@ -177,6 +177,10 @@ class FakeGitHub implements GitHubApi {
   }
   async latestRun(_workflow: string, sha: string) {
     return this.runs.get(sha);
+  }
+  async mergeBase(base: string, head: string) {
+    const shared = this.ancestors(this.branches.get(base) ?? base);
+    return [...this.ancestors(this.branches.get(head) ?? head)].find((sha) => shared.has(sha))!;
   }
   async changedFiles(base: string, head: string) {
     const [before, after] = await Promise.all([this.files(this.branches.get(base)!), this.files(this.branches.get(head)!)]);
@@ -572,6 +576,33 @@ describe('history', () => {
     expect(all).toContain('src/config/theme.json');
     expect(all).toContain('package.json');
     expect(all).toContain('src/config/tags.ts');
+  });
+});
+
+describe('pending', () => {
+  test('nothing waits without a draft', async () => {
+    await expect(pending(gh, ['package.json'])).rejects.toThrow(/Nothing is waiting/);
+  });
+
+  test('the asked files, on main and on draft, with new and deleted ones on one side only', async () => {
+    const main = gh.branches.get('main')!;
+    gh.branches.set('draft', main);
+    const head = gh.write('draft', { 'src/content/games/hero.json': '["destrua"]\n', 'src/config/tags.ts': null, 'src/config/theme.json': '{"bg": "#000000"}\n', 'package.json': '{"a": 1}\n' });
+    const result = await pending(gh, ['src/content/games/hero.json', 'src/config/tags.ts', 'src/config/theme.json', 'src/content/games/destrua.mdx']);
+    expect([result.base, result.head]).toEqual([main, head]);
+    expect(result.files).toEqual([
+      { path: 'src/config/tags.ts', status: 'removed', before: SITE['src/config/tags.ts'], after: null },
+      { path: 'src/config/theme.json', status: 'modified', before: SITE['src/config/theme.json'], after: '{"bg": "#000000"}\n' },
+      { path: 'src/content/games/hero.json', status: 'added', before: null, after: '["destrua"]\n' },
+    ]);
+  });
+
+  test("a commit made straight to main since doesn't read as the draft's change", async () => {
+    gh.branches.set('draft', gh.branches.get('main')!);
+    gh.write('draft', { 'package.json': '{"a": 1}\n' });
+    gh.write('main', { 'src/config/theme.json': '{"bg": "#ffffff"}\n' });
+    const result = await pending(gh, ['package.json', 'src/config/theme.json']);
+    expect(result.files.map((file) => file.path)).toEqual(['package.json']);
   });
 });
 

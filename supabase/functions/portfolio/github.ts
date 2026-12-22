@@ -154,6 +154,12 @@ export class GitHub {
     return data?.workflow_runs?.[0];
   }
 
+  /** The newest commit two refs share, where `head` last met `base`. */
+  async mergeBase(base: string, head: string): Promise<string> {
+    const { data } = await this.call<{ merge_base_commit: { sha: string } }>('GET', `/compare/${base}...${head}`);
+    return data.merge_base_commit.sha;
+  }
+
   /** Files that differ between two refs. */
   async changedFiles(base: string, head: string): Promise<{ path: string; status: string }[]> {
     const { data } = await this.call<{ files?: { filename: string; status: string }[] }>('GET', `/compare/${base}...${head}`);

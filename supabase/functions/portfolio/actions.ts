@@ -309,6 +309,26 @@ export interface VersionResult {
   files: VersionFile[];
 }
 
+/** The files with their text in each tree, or why a file's text was left out. */
+async function bothSides(gh: GitHubApi, changed: Pick<VersionFile, 'path' | 'status'>[], left: Map<string, TreeFile>, right: Map<string, TreeFile>): Promise<VersionFile[]> {
+  let codeFiles = 0;
+  return Promise.all(
+    changed.map(async ({ path, status }): Promise<VersionFile> => {
+      const [before, after] = [left.get(path), right.get(path)];
+      const code = requiredRole(path) === null;
+      let omitted = code ? omittedCode(path, Math.max(before?.size ?? 0, after?.size ?? 0)) : null;
+      if (code && !omitted && ++codeFiles > CODE_FILES_LIMIT) omitted = 'many';
+      const readable = code ? !omitted : isTextPath(path);
+      const read = async (file?: TreeFile) => (file && readable ? decodeText(await gh.blob(file.sha)) : null);
+      let [beforeText, afterText] = await Promise.all([read(before), read(after)]);
+      // A code file with no telling extension can still be binary.
+      if (code && [beforeText, afterText].some((text) => text?.includes('\u0000'))) [beforeText, afterText, omitted] = [null, null, 'binary'];
+      const file: VersionFile = { path, status, before: beforeText, after: afterText };
+      return omitted ? { ...file, omitted } : file;
+    }),
+  );
+}
+
 const statusBetween = (before?: TreeFile, after?: TreeFile): VersionFile['status'] =>
   before && after ? (before.sha === after.sha ? 'unchanged' : 'modified') : after ? 'added' : before ? 'removed' : 'unchanged';
 
@@ -325,24 +345,25 @@ export async function version(gh: GitHubApi, sha: string, slug?: string, against
   // Compared with now, the latest commit is its own "now", so every file reads the same.
   const headTree = head ? (laterTree ?? commitTree) : null;
   const [left, right] = headTree ? [commitTree, headTree] : [parentTree, commitTree];
-  const keep = (path: string) => !slug || gameOf(path) === slug;
-  let codeFiles = 0;
-  const files = await Promise.all(
-    changedBetween(parentTree, commitTree, keep).map(async ({ path, status }): Promise<VersionFile> => {
-      const [before, after] = [left.get(path), right.get(path)];
-      const code = requiredRole(path) === null;
-      let omitted = code ? omittedCode(path, Math.max(before?.size ?? 0, after?.size ?? 0)) : null;
-      if (code && !omitted && ++codeFiles > CODE_FILES_LIMIT) omitted = 'many';
-      const readable = code ? !omitted : isTextPath(path);
-      const read = async (file?: TreeFile) => (file && readable ? decodeText(await gh.blob(file.sha)) : null);
-      let [beforeText, afterText] = await Promise.all([read(before), read(after)]);
-      // A code file with no telling extension can still be binary.
-      if (code && [beforeText, afterText].some((text) => text?.includes('\u0000'))) [beforeText, afterText, omitted] = [null, null, 'binary'];
-      const file: VersionFile = { path, status: headTree ? statusBetween(before, after) : status, before: beforeText, after: afterText };
-      return omitted ? { ...file, omitted } : file;
-    }),
-  );
+  const changed = changedBetween(parentTree, commitTree, (path) => !slug || gameOf(path) === slug);
+  const files = await bothSides(gh, headTree ? changed.map(({ path }) => ({ path, status: statusBetween(left.get(path), right.get(path)) })) : changed, left, right);
   return { sha, parent, base: headTree ? sha : parent, head: head ?? sha, files };
+}
+
+// pending ----------------------------------------------------------------------------
+
+/**
+ * What going live would change in these files: main before, draft after. The left side is
+ * where draft last met main, like the file list `status` gives, so a commit made straight
+ * to main since then doesn't read as something the draft takes away.
+ */
+export async function pending(gh: GitHubApi, paths: string[]): Promise<VersionResult> {
+  const head = await gh.branchSha(DRAFT);
+  if (!head) throw new Refusal(404, 'Nothing is waiting to go live.');
+  const base = await gh.mergeBase(MAIN, head);
+  const [left, right] = await Promise.all([gh.files(base), gh.files(head)]);
+  const files = await bothSides(gh, changedBetween(left, right, (path) => paths.includes(path)), left, right);
+  return { sha: head, parent: base, base, head, files };
 }
 
 // status -----------------------------------------------------------------------------

@@ -14,7 +14,7 @@ export function atLeast(role: Role | null, least: Role): boolean {
   return role !== null && RANK[role] >= RANK[least];
 }
 
-export const ACTIONS = ['content', 'commit', 'status', 'restore', 'publish', 'analytics', 'history', 'version'] as const;
+export const ACTIONS = ['content', 'commit', 'status', 'restore', 'publish', 'analytics', 'history', 'version', 'pending'] as const;
 export type Action = (typeof ACTIONS)[number];
 
 /**
@@ -31,6 +31,7 @@ export const ACTION_ROLE: Record<Action, Role> = {
   analytics: 'admin',
   history: 'editor',
   version: 'editor',
+  pending: 'editor',
 };
 
 export function isAction(value: unknown): value is Action {
