@@ -63,9 +63,13 @@ export function requiredRole(path: string): Role | null {
   return null;
 }
 
+/** The folder beside the games' own, for pictures and clips any page can use. */
+const SHARED = 'shared';
+
 /** The game a path belongs to (its page, cover, clip or folder), or null. */
 export function gameOf(path: string): string | null {
-  return GAME_FILE.exec(path)?.[1] ?? GAME_MEDIA.exec(path)?.[1] ?? null;
+  const folder = GAME_MEDIA.exec(path)?.[1];
+  return GAME_FILE.exec(path)?.[1] ?? (folder && folder !== SHARED ? folder : null);
 }
 
 /** The games with encoded hero clips, the ones hero.json can list. */
@@ -247,6 +251,7 @@ export function commitMessage(changes: Change[], tree: Map<string, TreeFile>, ti
     else if (change.path === 'src/config/theme.json') parts.set('theme', 'Update theme colors');
     else if (change.path === 'src/config/site.json') parts.set('site', 'Update site info');
     else if (change.path === BANNER_PATH) parts.set('banner', 'Update header background');
+    else if (GAME_MEDIA.test(change.path)) parts.set('shared', 'Update shared media');
     else parts.set('cvs', 'Update CVs');
   }
   for (const slug of [...games].sort()) {

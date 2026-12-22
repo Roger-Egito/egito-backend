@@ -77,6 +77,9 @@ describe('paths', () => {
     expect(gameOf('src/content/games/order.json')).toBe(null);
     expect(gameOf('src/content/games/hero.json')).toBe(null);
     expect(gameOf('src/config/theme.json')).toBe(null);
+    // Any page can use the shared folder's files, so they're no game's.
+    expect(gameOf('src/content/games/shared/logo.webp')).toBe(null);
+    expect(requiredRole('src/content/games/shared/logo.webp')).toBe('editor');
   });
 
   test('any member may change the hero games, like the order', () => {
@@ -218,6 +221,7 @@ describe('commit messages', () => {
 
   test('the hero games', () => {
     expect(commitMessage([change('src/content/games/hero.json')], tree, titles, names)).toBe('Change the hero games (Ana)');
+    expect(commitMessage([change('src/content/games/shared/logo.webp', 'file')], tree, titles, names)).toBe('Update shared media (Ana)');
   });
 
   test('a new game, by slug when it has no title', () => {
