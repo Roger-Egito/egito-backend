@@ -104,7 +104,8 @@ describe('paths', () => {
     expect(isEditableText('src/content/games/order.json')).toBe(true);
     expect(isEditableText('src/config/cvs.json')).toBe(true);
     expect(isEditableText('src/content/games/destrua.webp')).toBe(false);
-    expect(isEditableText('src/config/tags.json')).toBe(false);
+    expect(isEditableText('src/config/tags.json')).toBe(true);
+    expect(isEditableText('src/config/tags.ts')).toBe(false);
   });
 
   test('slugs are lowercase words with single hyphens', () => {
@@ -222,6 +223,11 @@ describe('commit messages', () => {
   test('the hero games', () => {
     expect(commitMessage([change('src/content/games/hero.json')], tree, titles, names)).toBe('Change the hero games (Ana)');
     expect(commitMessage([change('src/content/games/shared/logo.webp', 'file')], tree, titles, names)).toBe('Update shared media (Ana)');
+  });
+
+  test('the tags and their logos count as one', () => {
+    const changes = [change('src/config/tags.json'), change('src/assets/tags/new-client.webp', 'file')];
+    expect(commitMessage(changes, tree, titles, names)).toBe('Update tags (Ana)');
   });
 
   test('a new game, by slug when it has no title', () => {

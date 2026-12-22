@@ -49,7 +49,9 @@ const GAME_PATHS: [string, string][] = [
 const SETTINGS_PATHS: [string, string][] = [
   ['src/config/theme.json', 'text'],
   ['src/config/site.json', 'text'],
+  ['src/config/tags.json', 'text'],
   ['src/config/cvs.json', 'text'],
+  ['src/assets/tags/new-client.webp', 'file'],
   ['src/assets/banner.webp', 'file'],
   ['public/Roger_Egito_CV.pdf', 'file'],
 ];
@@ -236,12 +238,12 @@ describe('saved changes', () => {
     expect(await as(user, 'select path from public.portfolio_changes')).toHaveLength(GAME_PATHS.length);
   });
 
-  test.each([['owner', OWNER], ['admin', ADMIN]])('%s saves theme, site, CV and banner paths', async (_name, user) => {
+  test.each([['owner', OWNER], ['admin', ADMIN]])('%s saves theme, site, tags, CV and banner paths', async (_name, user) => {
     for (const [path, kind] of SETTINGS_PATHS) await save(user, path, kind, contentFor(kind));
     expect(await as(user, 'select path from public.portfolio_changes')).toHaveLength(SETTINGS_PATHS.length);
   });
 
-  test.each([['moderator', MODERATOR], ['editor', EDITOR]])('%s is refused theme, site, CV and banner paths', async (_name, user) => {
+  test.each([['moderator', MODERATOR], ['editor', EDITOR]])('%s is refused theme, site, tags, CV and banner paths', async (_name, user) => {
     for (const [path, kind] of SETTINGS_PATHS) {
       await expect(save(user, path, kind, contentFor(kind))).rejects.toThrow(/row-level security/);
     }

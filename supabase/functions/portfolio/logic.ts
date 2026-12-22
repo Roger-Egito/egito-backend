@@ -44,12 +44,15 @@ export const ORDER_PATH = `${GAMES_DIR}/order.json`;
 export const HERO_PATH = `${GAMES_DIR}/hero.json`;
 /** The hero's encoded clips, <slug>-<height>.mp4. The repo's encode script writes them, never the panel. */
 const HERO_CLIP = /^src\/assets\/hero\/([a-z0-9]+(?:-[a-z0-9]+)*)-\d+\.mp4$/;
-export const CONFIG_PATHS = ['src/config/theme.json', 'src/config/site.json', 'src/config/cvs.json'] as const;
+export const TAGS_PATH = 'src/config/tags.json';
+export const CONFIG_PATHS = ['src/config/theme.json', 'src/config/site.json', TAGS_PATH, 'src/config/cvs.json'] as const;
 export const BANNER_PATH = 'src/assets/banner.webp';
 
 const SLUG = '[a-z0-9]+(?:-[a-z0-9]+)*';
 const GAME_FILE = new RegExp(`^${GAMES_DIR}/(${SLUG})\\.(?:mdx|webp|mp4)$`);
 const GAME_MEDIA = new RegExp(`^${GAMES_DIR}/(${SLUG})/[a-z0-9]+(?:[_-][a-z0-9]+)*\\.(?:webp|mp4)$`);
+/** A tag's logo. WebP only, since an SVG can carry scripts. */
+const TAG_LOGO = new RegExp(`^src/assets/tags/${SLUG}\\.webp$`);
 const CV = /^public\/[A-Za-z0-9]+(?:[_-][A-Za-z0-9]+)*\.pdf$/;
 
 /**
@@ -60,7 +63,7 @@ const CV = /^public\/[A-Za-z0-9]+(?:[_-][A-Za-z0-9]+)*\.pdf$/;
  */
 export function requiredRole(path: string): Role | null {
   if (path === ORDER_PATH || path === HERO_PATH || GAME_FILE.test(path) || GAME_MEDIA.test(path)) return 'editor';
-  if ((CONFIG_PATHS as readonly string[]).includes(path) || path === BANNER_PATH || CV.test(path)) return 'admin';
+  if ((CONFIG_PATHS as readonly string[]).includes(path) || path === BANNER_PATH || TAG_LOGO.test(path) || CV.test(path)) return 'admin';
   return null;
 }
 
@@ -251,6 +254,7 @@ export function commitMessage(changes: Change[], tree: Map<string, TreeFile>, ti
     else if (change.path === HERO_PATH) parts.set('hero', 'Change the hero games');
     else if (change.path === 'src/config/theme.json') parts.set('theme', 'Update theme colors');
     else if (change.path === 'src/config/site.json') parts.set('site', 'Update site info');
+    else if (change.path === TAGS_PATH || TAG_LOGO.test(change.path)) parts.set('tags', 'Update tags');
     else if (change.path === BANNER_PATH) parts.set('banner', 'Update header background');
     else if (GAME_MEDIA.test(change.path)) parts.set('shared', 'Update shared media');
     else parts.set('cvs', 'Update CVs');
