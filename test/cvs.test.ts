@@ -453,3 +453,39 @@ test('one document per CV on the site', async () => {
   const other = await add(OWNER, 'Other', 'x', layout);
   await refused(() => as(OWNER, `update public.cv_documents set site_role = 'designer' where id = $1`, [other]), /unique/);
 });
+
+describe('colors', () => {
+  const colorOf = async (user: string) => (await db.query<{ color: string }>('select color from public.portfolio_members where user_id = $1', [user])).rows[0]!.color;
+
+  test('every member starts with their own, and changes it', async () => {
+    const all = await Promise.all([OWNER, ADMIN, MODERATOR, EDITOR].map(colorOf));
+    expect(new Set(all).size).toBe(4);
+    await as(EDITOR, `select public.portfolio_set_color('#ABCDEF')`);
+    expect(await colorOf(EDITOR)).toBe('#abcdef');
+    expect((await heard('cvs')).at(-1)).toEqual({ event: 'changed', payload: {} });
+  });
+
+  test("someone above changes it too, and nobody above them or beside them", async () => {
+    await as(ADMIN, `select public.portfolio_set_color('#111111', $1)`, [EDITOR]);
+    expect(await colorOf(EDITOR)).toBe('#111111');
+    await refused(() => as(ADMIN, `select public.portfolio_set_color('#111111', $1)`, [OWNER]), /below you/);
+  });
+
+  test('only a color is one, and the table is only changed through the function', async () => {
+    await refused(() => as(ADMIN, `select public.portfolio_set_color('red')`), /check constraint/);
+    await refused(() => as(ADMIN, `update public.portfolio_members set color = '#111111'`), /permission denied/);
+    await refused(() => as(PLAYER, `select public.portfolio_set_color('#111111')`), /No member/);
+  });
+
+  test("a comment's is its author's to change, and an answer has its own", async () => {
+    await as(OWNER, `select public.cv_add_note(doc => $1, body => 'Mine', color => 'green')`, [cv]);
+    const [note] = await as<{ id: string }>(ADMIN, 'select id from public.cv_notes');
+    await as(ADMIN, `select public.cv_add_note(doc => $1, body => 'An answer', reply_to => $2)`, [cv, note!.id]);
+    await as(ADMIN, `update public.cv_notes set color = 'pink' where reply_to = $1`, [note!.id]);
+    await refused(() => as(ADMIN, `update public.cv_notes set color = 'pink' where id = $1`, [note!.id]), /Only its author/);
+    const { rows } = await db.query('select color, edited_at from public.cv_notes order by reply_to nulls first');
+    expect(rows).toEqual([{ color: 'green', edited_at: null }, { color: 'pink', edited_at: null }]);
+    expect(await heard(`cv:${cv}`)).toHaveLength(3);
+    await refused(() => as(ADMIN, `select public.cv_add_note(doc => $1, body => 'x', color => 'mud')`, [cv]), /check constraint/);
+  });
+});
