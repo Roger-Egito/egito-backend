@@ -159,14 +159,18 @@ npx supabase functions deploy career --use-api
 2. In the Supabase dashboard, under Authentication:
    - URL Configuration: set the Site URL to `https://egito-admin.github.io`. The consent
      screen's address starts with it.
-   - OAuth Server: turn it on, set the authorization path to `/portfolio-admin-panel/`, and
-     allow dynamic client registration, which is how Claude registers itself.
+   - OAuth Server: turn it on and set the authorization path to `/portfolio-admin-panel/`. Leave
+     dynamic client registration off, so no other app can register itself.
+   - OAuth Apps: add a client for Claude, of the public type, with
+     `https://claude.ai/api/mcp/auth_callback` as its only redirect URI. It gets a client ID
+     and no secret.
 
    Don't use `supabase config push` for this. `config.toml` has the local addresses.
 3. Upload the files. The script that writes the SQL is next to the files, not here, since this
    repo is public. The SQL refuses to run once a change has been proposed online.
 4. In Claude, add a custom connector with the address
-   `https://<project-ref>.supabase.co/functions/v1/career`, and allow it on the panel's page.
+   `https://<project-ref>.supabase.co/functions/v1/career` and that client ID, with the secret
+   left empty, and allow it on the panel's page.
    It then works in every Claude app signed in to that account. Each Admin adds it to their own.
 
 `START.md`, one of the files, lists what Claude reads first for each kind of task.

@@ -384,8 +384,8 @@ enabled = true
 # Path for OAuth consent flow UI. The admin panel is at the root locally, and shows the consent
 # screen when the address has an authorization_id (ConnectPage.tsx there).
 authorization_url_path = "/"
-# Allow dynamic client registration, which is how Claude registers itself
-allow_dynamic_registration = true
+# Allow dynamic client registration. Claude has a client of its own, so no app registers itself.
+allow_dynamic_registration = false
 
 [edge_runtime]
 enabled = true
