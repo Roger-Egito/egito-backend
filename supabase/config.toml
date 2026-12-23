@@ -432,3 +432,8 @@ enabled = true
 # The admin panel calls it with the signed-in person's session. The platform checks that
 # token before the function runs, and the function reads the role through it.
 verify_jwt = true
+
+[functions.wander-sheets]
+# Wander's Editor calls it with the signed-in admin's session. The platform checks that
+# token before the function runs, and the function reads the profile through it.
+verify_jwt = true

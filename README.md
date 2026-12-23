@@ -17,6 +17,7 @@ in the other.
 | --- | --- |
 | `supabase/migrations` | Tables, Row Level Security and policies, in order |
 | `supabase/functions/portfolio` | The portfolio panel's Edge Function: reads the site, commits to `draft`, publishes |
+| `supabase/functions/wander-sheets` | Reads and writes Wander Data for Wander's Editor, so no Google token reaches the browser |
 | `supabase/config.toml` | Supabase CLI settings |
 | `test` | Every migration run on PGlite (Postgres in Node) as the roles the apps use, plus the Edge Function's tests |
 
@@ -29,15 +30,16 @@ Node 24 or newer.
 ```bash
 npm install
 npm test             # migrations and Edge Function tests
-npm run typecheck    # tsc for the Node side, deno check for the Edge Function
+npm run typecheck    # tsc for the Node side, deno check for the Edge Functions
 ```
 
 The tests don't need Docker or a Supabase project. `test/db.ts` applies every migration to
 an in-process Postgres with a small stand-in for Supabase's auth and storage schemas.
 
-The Edge Function keeps everything that doesn't need Deno in plain modules (`logic.ts`,
-`github.ts`, `actions.ts`), so the Node tests import them directly with fakes for GitHub
-and the database. Only `index.ts` and `store.ts` use Deno and supabase-js.
+The Edge Functions keep everything that doesn't need Deno in plain modules (`logic.ts`,
+`github.ts` and `actions.ts`, or `sheets.ts`), so the Node tests import them directly with
+fakes for GitHub, Google and the database. Only `index.ts` and `store.ts` use Deno and
+supabase-js.
 
 ## One-time setup
 
@@ -82,6 +84,25 @@ automatically, add them the same way:
 ```sql
 update public.profiles set is_patron = true where id = (select id from auth.users where email = '...');
 ```
+
+The Editor reaches Wander Data through the `wander-sheets` function. Each admin agrees once
+on Google's page, and the function keeps the refresh token in `wander_sheets_connections`,
+which nobody can read through the API. It only opens that one spreadsheet.
+
+1. In Google Cloud, open the "Wander Editor (Sheets)" client. Add
+   `https://egito-rpg.github.io/wander/editor` and `http://localhost:5173/editor` to its
+   Authorized redirect URIs, and create a client secret.
+2. Under Audience, the app has to be "In production". While it's in "Testing", Google ends
+   every connection after 7 days.
+3. Push the migration, set the secret in Supabase and deploy:
+
+```bash
+npm run push
+npx supabase secrets set WANDER_GOOGLE_CLIENT_SECRET=...
+npx supabase functions deploy wander-sheets --use-api   # bundles without Docker
+```
+
+To cut the Editor off, remove its access at https://myaccount.google.com/connections.
 
 ### Portfolio
 

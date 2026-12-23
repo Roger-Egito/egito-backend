@@ -5,7 +5,7 @@
   "description": "The Supabase backend shared by Wander and the portfolio admin: migrations, their tests, and Edge Functions.",
   "scripts": {
     "test": "vitest run",
-    "typecheck": "tsc --noEmit -p tsconfig.json && deno check --config supabase/functions/portfolio/deno.json supabase/functions/portfolio/index.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.json && deno check --config supabase/functions/portfolio/deno.json supabase/functions/portfolio/index.ts && deno check --config supabase/functions/wander-sheets/deno.json supabase/functions/wander-sheets/index.ts",
     "push": "supabase db push --remote"
   },
   "devDependencies": {
