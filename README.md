@@ -16,8 +16,10 @@ in the other.
 | Path | What it is |
 | --- | --- |
 | `supabase/migrations` | Tables, Row Level Security and policies, in order |
+| `supabase/migrations/*_cvs.sql` | The panel's private CV library, for the Owner and Admins only |
 | `supabase/functions/portfolio` | The portfolio panel's Edge Function: reads the site, commits to `draft`, publishes |
 | `supabase/functions/wander-sheets` | Reads and writes Wander Data for Wander's Editor, so no Google token reaches the browser |
+| `supabase/functions/career` | The connector that gives Claude my career context, an MCP server over the tables of `*_context.sql` |
 | `supabase/config.toml` | Supabase CLI settings |
 | `test` | Every migration run on PGlite (Postgres in Node) as the roles the apps use, plus the Edge Function's tests |
 
@@ -37,7 +39,7 @@ The tests don't need Docker or a Supabase project. `test/db.ts` applies every mi
 an in-process Postgres with a small stand-in for Supabase's auth and storage schemas.
 
 The Edge Functions keep everything that doesn't need Deno in plain modules (`logic.ts`,
-`github.ts` and `actions.ts`, or `sheets.ts`), so the Node tests import them directly with
+`github.ts` and `actions.ts`, `sheets.ts`, or `server.ts`), so the Node tests import them directly with
 fakes for GitHub, Google and the database. Only `index.ts` and `store.ts` use Deno and
 supabase-js.
 
@@ -134,6 +136,40 @@ Supabase gives the function `SUPABASE_URL` and the project's keys by itself.
 
 The function's `analytics` action sends only the read key. It works once the collector
 stops asking for an approved device too.
+
+### Career context
+
+The files Claude reads before it writes about my work: facts, rules and past applications.
+They're in the database, so every device has the same ones. Admins read them and propose
+changes, in the panel or by asking Claude, and nothing changes until the Owner approves it in
+the panel. Moderators and editors can't see them.
+
+Claude reaches them through the `career` function. A connected app signs in as the person who
+added it, and the database holds it to these files: no other table, function, stored file or
+channel of the project, and no approving, even for the Owner
+(`check_connected_app` in the migration).
+
+1. Push the migration, then deploy the function:
+
+```bash
+npm run push
+npx supabase functions deploy career --use-api
+```
+
+2. In the Supabase dashboard, under Authentication:
+   - URL Configuration: set the Site URL to `https://egito-admin.github.io`. The consent
+     screen's address starts with it.
+   - OAuth Server: turn it on, set the authorization path to `/portfolio-admin-panel/`, and
+     allow dynamic client registration, which is how Claude registers itself.
+
+   Don't use `supabase config push` for this. `config.toml` has the local addresses.
+3. Upload the files. The script that writes the SQL is next to the files, not here, since this
+   repo is public. The SQL refuses to run once a change has been proposed online.
+4. In Claude, add a custom connector with the address
+   `https://<project-ref>.supabase.co/functions/v1/career`, and allow it on the panel's page.
+   It then works in every Claude app signed in to that account. Each Admin adds it to their own.
+
+`START.md`, one of the files, lists what Claude reads first for each kind of task.
 
 ## License
 

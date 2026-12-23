@@ -2,13 +2,16 @@
  * A real Postgres (PGlite, in-process) with every migration applied, for checking them as
  * the roles the app uses. Supabase's own pieces the migrations rely on are stood in for
  * by a few lines below, the way Supabase defines them:
- *   - the auth schema, and auth.uid() and auth.email() reading the signed-in user from
- *     the JWT claims
+ *   - the auth schema, and auth.uid(), auth.email() and auth.jwt() reading the signed-in
+ *     user from the JWT claims
+ *   - the authenticator role the Data API connects as, which holds its settings
  *   - the anon and authenticated roles, and service_role (the secret key), which bypasses
  *     Row Level Security but, like in this project, gets no table unless a migration
  *     grants it
  *   - the storage schema: buckets, and objects with Row Level Security on and the table
  *     itself granted to both roles, so the policies alone decide who reads what
+ *   - the realtime schema: messages, with its policies checked against realtime.topic() when
+ *     someone joins a channel, and realtime.send(), which adds a message for a channel
  */
 import { PGlite } from '@electric-sql/pglite';
 import { readdirSync, readFileSync } from 'node:fs';
@@ -17,14 +20,17 @@ const SUPABASE_STAND_IN = `
   create role anon nologin;
   create role authenticated nologin;
   create role service_role nologin bypassrls;
+  create role authenticator noinherit;
   create schema auth;
   create table auth.users (id uuid primary key, email text, raw_user_meta_data jsonb not null default '{}');
   create function auth.uid() returns uuid language sql stable as
     $$ select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid $$;
   create function auth.email() returns text language sql stable as
     $$ select nullif(current_setting('request.jwt.claim.email', true), '') $$;
+  create function auth.jwt() returns jsonb language sql stable as
+    $$ select nullif(current_setting('request.jwt.claims', true), '')::jsonb $$;
   grant usage on schema public, auth to anon, authenticated, service_role;
-  grant execute on function auth.uid(), auth.email() to anon, authenticated;
+  grant execute on function auth.uid(), auth.email(), auth.jwt() to anon, authenticated, service_role;
 
   create schema storage;
   create table storage.buckets (
@@ -38,6 +44,15 @@ const SUPABASE_STAND_IN = `
   alter table storage.objects enable row level security;
   grant usage on schema storage to anon, authenticated, service_role;
   grant select, insert, update, delete on storage.objects to anon, authenticated;
+
+  create schema realtime;
+  create table realtime.messages (id bigint generated always as identity, topic text not null, extension text not null, event text, payload jsonb, private boolean);
+  alter table realtime.messages enable row level security;
+  create function realtime.topic() returns text language sql stable as $$ select nullif(current_setting('realtime.topic', true), '') $$;
+  create function realtime.send(payload jsonb, event text, topic text, private boolean default true) returns void language sql as
+    $$ insert into realtime.messages (topic, extension, event, payload, private) values (topic, 'broadcast', event, payload, private) $$;
+  grant usage on schema realtime to anon, authenticated, service_role;
+  grant select, insert on realtime.messages to anon, authenticated;
 `;
 
 const MIGRATIONS = new URL('../supabase/migrations/', import.meta.url);
