@@ -80,6 +80,7 @@ describe('roles', () => {
       { relname: 'portfolio_companies', relrowsecurity: true },
       { relname: 'portfolio_deletions', relrowsecurity: true },
       { relname: 'portfolio_members', relrowsecurity: true },
+      { relname: 'portfolio_notes', relrowsecurity: true },
       { relname: 'portfolio_requests', relrowsecurity: true },
     ]);
   });
