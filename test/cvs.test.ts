@@ -10,7 +10,7 @@ const OWNER = '00000000-0000-0000-0000-00000000000a';
 const ADMIN = '00000000-0000-0000-0000-00000000000b';
 const MODERATOR = '00000000-0000-0000-0000-00000000000c';
 const EDITOR = '00000000-0000-0000-0000-00000000000d';
-const TABLES = ['cv_folders', 'cv_categories', 'cv_documents', 'cv_versions', 'cv_notes', 'cv_rules', 'cv_files'];
+const TABLES = ['cv_folders', 'cv_categories', 'cv_documents', 'cv_versions', 'cv_notes', 'cv_rules', 'cv_files', 'portfolio_companies'];
 
 let db: PGlite;
 let layout: string;
@@ -157,6 +157,7 @@ describe('who can use it', () => {
     await as(user, `update public.cv_documents set name = 'x'`);
     await as(user, `update public.cv_rules set words = '{x}'`);
     await refused(() => as(user, `insert into public.cv_folders (name) values ('x')`), /row-level security/);
+    await refused(() => as(user, `insert into public.portfolio_companies (name) values ('x')`), /row-level security/);
     await as(user, `update public.cv_folders set name = 'x'`);
     await as(user, 'delete from public.cv_folders');
     expect((await db.query('select name from public.cv_folders order by name')).rows).toEqual([{ name: 'Jobs' }, { name: 'Main' }]);
@@ -185,6 +186,12 @@ describe('who can use it', () => {
     await as(user, 'update public.cv_notes set done = true where document_id = $1', [id]);
     await as(user, `update public.cv_rules set words = '{secret}' where kind = 'never'`);
     expect(await as(user, `select words from public.cv_rules where kind = 'never'`)).toEqual([{ words: ['secret'] }]);
+    await as(user, `insert into public.portfolio_companies (name, aliases) values ('Star Studio', '{star}')`);
+    await refused(() => as(user, `insert into public.portfolio_companies (name) values ('star studio')`), /duplicate key/);
+    await as(user, `update public.portfolio_companies set name = 'Star', words = '{shiny}', approves = true`);
+    expect(await as(user, 'select name, aliases, words, approves from public.portfolio_companies')).toEqual([{ name: 'Star', aliases: ['star'], words: ['shiny'], approves: true }]);
+    await as(user, 'delete from public.portfolio_companies');
+    expect(await as(user, 'select name from public.portfolio_companies')).toEqual([]);
     await as(user, `update public.cv_documents set status = 'trashed' where id = $1`, [id]);
     await as(user, 'delete from public.cv_documents where id = $1', [id]);
     expect(await doc(id)).toBeUndefined();

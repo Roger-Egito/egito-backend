@@ -12,15 +12,17 @@
  *   history    { slug? } the newest commits that changed a game, or any game or setting
  *   version    { sha, slug? } what one commit changed in the panel's files, before and after
  *   pending    { paths } those files on main and on draft: what going live would change
+ *   words      { files } the words to avoid that are in them. A commit with a private one is refused
  *
  * It holds the only secrets of the panel (see the README): GITHUB_TOKEN, PORTFOLIO_REPO,
  * COLLECTOR_URL and COLLECTOR_READ_KEY.
  */
 import { createClient } from '@supabase/supabase-js';
-import { commit, content, history, pending, publish, Refusal, restore, status, version } from './actions.ts';
+import { commit, content, history, pending, publish, Refusal, restore, status, version, words } from './actions.ts';
 import { GitHub, GitHubError } from './github.ts';
 import { ACTION_ROLE, atLeast, isAction, isSlug, ROLES, type Role } from './logic.ts';
 import { supabaseStore } from './store.ts';
+import type { WordFile } from './words.ts';
 
 // The panel's own origin (egito-admin.github.io), and its dev server. Nothing else may call
 // this from a browser.
@@ -96,6 +98,15 @@ Deno.serve(async (request) => {
         const paths = body.paths;
         if (!(Array.isArray(paths) && paths.every((path) => typeof path === 'string'))) return reply({ error: 'paths has to be a list of file paths.' }, 400);
         return reply(await pending(gh, paths as string[]));
+      }
+      case 'words': {
+        const files = body.files;
+        const isFile = (file: unknown) => {
+          const { path, content } = (file ?? {}) as Partial<WordFile>;
+          return typeof path === 'string' && (content === null || typeof content === 'string');
+        };
+        if (!(Array.isArray(files) && files.every(isFile))) return reply({ error: 'files has to be a list of paths with their content.' }, 400);
+        return reply(await words(store, files as WordFile[]));
       }
       case 'publish':
         return reply(await publish(gh));

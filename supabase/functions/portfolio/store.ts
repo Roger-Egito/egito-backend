@@ -2,11 +2,12 @@
  * The Store port (actions.ts) over Supabase. Reads and saves go through the caller's own
  * session, so Row Level Security decides what they reach, exactly as in the panel. Only
  * what no member may do through the API (clearing committed changes saved by a higher
- * role, writing deleted games) uses the secret key.
+ * role, writing deleted games) or see (the words to avoid) uses the secret key.
  */
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { Deletion, Member, NewChange, Store } from './actions.ts';
 import type { Change, ChangeKind, Role } from './logic.ts';
+import type { Company } from './words.ts';
 
 const BUCKET = 'portfolio-media';
 
@@ -55,6 +56,16 @@ export function supabaseStore(asUser: SupabaseClient, admin: SupabaseClient): St
         displayName: row.display_name,
         email: row.email,
       }));
+    },
+
+    async wordLists() {
+      const [names, companies] = await Promise.all([
+        admin.from('cv_rules').select('words').eq('kind', 'never').single(),
+        admin.from('portfolio_companies').select('name, aliases, words').order('created_at'),
+      ]);
+      fail('Reading the private names', names.error);
+      fail('Reading the companies\' words to avoid', companies.error);
+      return { never: (names.data as { words: string[] }).words, companies: companies.data as Company[] };
     },
 
     async deletion(slug) {

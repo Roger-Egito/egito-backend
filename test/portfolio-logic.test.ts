@@ -56,10 +56,10 @@ describe('roles and actions', () => {
   test('every member restores, owner and admin read analytics, only the owner commits and publishes', () => {
     const can = (role: 'owner' | 'admin' | 'moderator' | 'editor') =>
       Object.entries(ACTION_ROLE).filter(([, least]) => atLeast(role, least)).map(([action]) => action).sort();
-    expect(can('owner')).toEqual(['analytics', 'commit', 'content', 'history', 'pending', 'publish', 'restore', 'status', 'version']);
-    expect(can('admin')).toEqual(['analytics', 'content', 'history', 'pending', 'restore', 'status', 'version']);
-    expect(can('moderator')).toEqual(['content', 'history', 'pending', 'restore', 'status', 'version']);
-    expect(can('editor')).toEqual(['content', 'history', 'pending', 'restore', 'status', 'version']);
+    expect(can('owner')).toEqual(['analytics', 'commit', 'content', 'history', 'pending', 'publish', 'restore', 'status', 'version', 'words']);
+    expect(can('admin')).toEqual(['analytics', 'content', 'history', 'pending', 'restore', 'status', 'version', 'words']);
+    expect(can('moderator')).toEqual(['content', 'history', 'pending', 'restore', 'status', 'version', 'words']);
+    expect(can('editor')).toEqual(['content', 'history', 'pending', 'restore', 'status', 'version', 'words']);
   });
 
   test('only known actions', () => {

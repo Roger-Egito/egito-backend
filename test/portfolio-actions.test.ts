@@ -3,9 +3,10 @@
  * in-memory git with GitHub's calls, and an in-memory store in place of Supabase.
  */
 import { beforeEach, describe, expect, test } from 'vitest';
-import { commit, content, type Deletion, history, type Member, type NewChange, pending, publish, Refusal, restore, status, type Store, version } from '../supabase/functions/portfolio/actions.ts';
+import { commit, content, type Deletion, history, type Member, type NewChange, pending, publish, Refusal, restore, status, type Store, version, words } from '../supabase/functions/portfolio/actions.ts';
 import type { GitHubApi, MergeResult, PullRequest } from '../supabase/functions/portfolio/github.ts';
 import { type Change, fromBase64, PANEL_AUTHOR_EMAIL, toBase64, type TreeEntry, type TreeFile, type WorkflowRun } from '../supabase/functions/portfolio/logic.ts';
+import { wordPattern } from '../supabase/functions/portfolio/words.ts';
 
 const text = (s: string) => toBase64(new TextEncoder().encode(s));
 const untext = (base64: string) => new TextDecoder().decode(fromBase64(base64));
@@ -221,6 +222,10 @@ class FakeStore implements Store {
   async members() {
     return this.people;
   }
+  lists = { never: ['Moon Farm'], companies: [{ name: 'Star Studio', aliases: ['star'], words: ['shiny button', 'sparkle'] }, { name: 'Acme', aliases: [], words: ['shiny'] }] };
+  async wordLists() {
+    return this.lists;
+  }
   async deletion(slug: string) {
     return this.deletions.get(slug) ?? null;
   }
@@ -300,6 +305,55 @@ describe('content', () => {
   test('brings the built schema and stylesheet, and the draft commit they came from', async () => {
     gh.write('panel-assets', { 'editor-schema.json': '{"version":1}', 'article.css': '.long-form {}', 'source.json': '{"sha":"abc123"}' });
     expect((await content(gh)).assets).toEqual({ builtFrom: 'abc123', schema: '{"version":1}', articleCss: '.long-form {}' });
+  });
+});
+
+describe('words to avoid', () => {
+  const PAGE = 'src/content/games/destrua.mdx';
+
+  test("a private name stops the commit, in a file's text or in its name, and commits nothing", async () => {
+    store.add(PAGE, 'text', 'Made for **Moon** Farm.', await shaOf('main', PAGE));
+    store.add('src/content/games/destrua/moon-farm-1.webp', 'file', 'x', null);
+    store.add('src/content/games/hotel-77.mdx', 'text', 'new hotel', await shaOf('main', 'src/content/games/hotel-77.mdx'));
+    const refused = await commit(gh, store).catch((error: unknown) => error as Refusal);
+    expect(refused).toMatchObject({ status: 409, details: { files: [PAGE, 'src/content/games/destrua/moon-farm-1.webp'] } });
+    expect(gh.branches.has('draft')).toBe(false);
+    expect(store.rows).toHaveLength(3);
+    // The rest can still go without them.
+    expect((await commit(gh, store, ['src/content/games/hotel-77.mdx'])).files).toEqual(['src/content/games/hotel-77.mdx']);
+  });
+
+  test("a file with a private name can be deleted, and a company's word goes through", async () => {
+    store.lists.never = ['destrua'];
+    store.add(PAGE, 'delete', null, await shaOf('main', PAGE));
+    store.add('src/content/games/hotel-77.mdx', 'text', 'Star Studio: the shiny button', await shaOf('main', 'src/content/games/hotel-77.mdx'));
+    expect((await commit(gh, store)).files).toHaveLength(2);
+  });
+
+  test('says what it found, as it was written, and never what else is listed', async () => {
+    const asked = await words(store, [
+      { path: PAGE, content: 'MoonFarm, **Moon** farm and MOON FARM. The shiny button.' },
+      { path: 'src/content/games/hotel-77.mdx', content: 'At Star, I drew the shiny\nbutton and its sparkles.' },
+      { path: 'src/config/site.json', content: '{"bio": "Star Studio, shiny button"}' },
+    ]);
+    expect(asked.listed).toBe(true);
+    expect(asked.found).toEqual([
+      { path: PAGE, company: null, text: 'Moon farm', inName: false },
+      { path: 'src/content/games/hotel-77.mdx', company: 'Star Studio', text: 'shiny button', inName: false },
+    ]);
+    store.lists.never = [];
+    expect(await words(store, [])).toEqual({ found: [], listed: false });
+  });
+
+  test('finds a name however it is put together, and not inside another word', () => {
+    const has = (word: string, text: string) => wordPattern(word).test(text);
+    for (const text of ['moon-farm2.webp', 'Moon_Farm', "Moon Farm's", 'Moon<br />Farm', '*Moon* **Farm**']) expect(has('Moon Farm', text)).toBe(true);
+    for (const text of ['Moon Farmer', 'Honeymoon farm', 'Moon. Farm', 'Moon and Farm']) expect(has('Moon Farm', text)).toBe(false);
+    expect(has('two-headed', 'a two headed')).toBe(true);
+    expect(has("farmer's hat", 'the farmer\u2019s hat')).toBe(true);
+    expect(has('Project 7', 'Project 77')).toBe(false);
+    expect(has('C++', 'C++ and')).toBe(true);
+    expect(has('*', 'a * b')).toBe(false);
   });
 });
 

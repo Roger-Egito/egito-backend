@@ -134,6 +134,10 @@ npx supabase secrets set GITHUB_TOKEN=... PORTFOLIO_REPO=Roger-Egito/roger-egito
 
 Supabase gives the function `SUPABASE_URL` and the project's keys by itself.
 
+It also looks for the panel's words to avoid (`cv_rules` and `portfolio_companies`) in what members write, and refuses a
+commit with a private name in it. Members who can't read the lists only learn which of their own
+words are on them.
+
 The function's `analytics` action sends only the read key. It works once the collector
 stops asking for an approved device too.
 

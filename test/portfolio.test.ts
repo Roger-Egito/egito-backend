@@ -77,6 +77,7 @@ describe('roles', () => {
     );
     expect(rows).toEqual([
       { relname: 'portfolio_changes', relrowsecurity: true },
+      { relname: 'portfolio_companies', relrowsecurity: true },
       { relname: 'portfolio_deletions', relrowsecurity: true },
       { relname: 'portfolio_members', relrowsecurity: true },
       { relname: 'portfolio_requests', relrowsecurity: true },
@@ -569,6 +570,13 @@ describe("the Edge Function's secret key", () => {
     expect((await db.query('select commit_sha, position from public.portfolio_deletions')).rows).toEqual([{ commit_sha: 'b'.repeat(40), position: 1 }]);
     await service(`delete from public.portfolio_deletions where slug = any($1)`, [['destrua']]);
     expect((await db.query('select * from public.portfolio_deletions')).rows).toEqual([]);
+  });
+
+  test('reads the words to avoid, and leaves changing them to the panel', async () => {
+    expect(await service('select kind, words from public.cv_rules order by kind')).toEqual([{ kind: 'never', words: [] }]);
+    expect(await service('select name, aliases, words from public.portfolio_companies')).toEqual([]);
+    await expect(service(`update public.cv_rules set words = '{x}'`)).rejects.toThrow(/permission denied/);
+    await expect(service(`insert into public.portfolio_companies (name) values ('x')`)).rejects.toThrow(/permission denied/);
   });
 
   test('gets nothing else: no roles, no requests, no saving changes', async () => {

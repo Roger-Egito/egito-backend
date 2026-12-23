@@ -44,6 +44,7 @@ import {
   toBase64,
   treeEntries,
 } from './logic.ts';
+import { findWords, type FoundWord, type WordFile, type WordLists } from './words.ts';
 
 export const MAIN = 'main';
 export const DRAFT = 'draft';
@@ -82,6 +83,8 @@ export interface Store {
   /** An upload waiting in the media bucket. */
   media(path: string): Promise<Uint8Array>;
   members(): Promise<Member[]>;
+  /** The words to avoid, whoever the caller is. */
+  wordLists(): Promise<WordLists>;
   deletion(slug: string): Promise<Deletion | null>;
   /** Saves changes as the caller, so the database's checks apply. Uploads go first. */
   save(changes: NewChange[], uploads: { path: string; bytes: Uint8Array; contentType: string }[]): Promise<void>;
@@ -190,6 +193,13 @@ export async function commit(gh: GitHubApi, store: Store, only?: string[]): Prom
   const { allowed, skipped } = allowedChanges(chosen);
   if (allowed.length === 0) return { commit: null, message: null, files: [], skipped, pull: null };
 
+  // The draft is on GitHub for anyone to read, and stays in its history.
+  const kept = findWords(allowed.filter((change) => change.kind !== 'delete'), await store.wordLists()).filter((word) => word.company === null);
+  if (kept.length) {
+    const names = [...new Set(kept.map((word) => `"${word.text}"`))].join(', ');
+    throw new Refusal(409, `${names} can't go on the site or in its public repo. Take it out of these files first.`, { files: [...new Set(kept.map((word) => word.path))] });
+  }
+
   const main = await gh.branchSha(MAIN);
   if (!main) throw new Error(`The repo has no ${MAIN} branch`);
   if (!(await gh.branchSha(DRAFT))) await gh.createBranch(DRAFT, main);
@@ -235,6 +245,20 @@ export async function commit(gh: GitHubApi, store: Store, only?: string[]): Prom
   const pull = (await gh.openPull(DRAFT, MAIN)) ?? (await openDraftPull(gh));
   await store.clear(allowed);
   return { commit: sha, message, files, skipped, pull: { number: pull.number, url: pull.html_url } };
+}
+
+// words ------------------------------------------------------------------------------
+
+export interface WordsResult {
+  found: FoundWord[];
+  /** False when no private name is listed, so finding none says nothing. */
+  listed: boolean;
+}
+
+/** The words to avoid that are in these files. Never says what else is on the lists. */
+export async function words(store: Store, files: WordFile[]): Promise<WordsResult> {
+  const lists = await store.wordLists();
+  return { found: findWords(files, lists), listed: lists.never.length > 0 };
 }
 
 /** Each changed game's title, from its saved page or, failing that, the page on draft. */
