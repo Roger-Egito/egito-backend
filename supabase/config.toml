@@ -379,12 +379,13 @@ enabled = false
 
 # OAuth server configuration
 [auth.oauth_server]
-# Enable OAuth server functionality
-enabled = false
-# Path for OAuth consent flow UI
-authorization_url_path = "/oauth/consent"
-# Allow dynamic client registration
-allow_dynamic_registration = false
+# Enable OAuth server functionality. Claude's career connector signs people in through it.
+enabled = true
+# Path for OAuth consent flow UI. The admin panel is at the root locally, and shows the consent
+# screen when the address has an authorization_id (ConnectPage.tsx there).
+authorization_url_path = "/"
+# Allow dynamic client registration, which is how Claude registers itself
+allow_dynamic_registration = true
 
 [edge_runtime]
 enabled = true
@@ -437,3 +438,8 @@ verify_jwt = true
 # Wander's Editor calls it with the signed-in admin's session. The platform checks that
 # token before the function runs, and the function reads the profile through it.
 verify_jwt = true
+
+[functions.career]
+# Claude's first request has no token yet, and needs the function's answer to learn where to
+# sign in. The function checks the token of every request after that.
+verify_jwt = false
