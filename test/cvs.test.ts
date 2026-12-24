@@ -435,7 +435,9 @@ describe('deleting', () => {
   });
 
   test("a layout in use can't go, and only a layout can be one", async () => {
-    await as(OWNER, `update public.cv_documents set status = 'trashed' where id = $1`, [layout]);
+    await refused(() => as(OWNER, `update public.cv_documents set status = 'trashed' where id = $1`, [layout]), /is in use, so it can't be deleted[^]*Designer/);
+    // A CV in the trash can come back, and then it needs its layout.
+    for (const id of [cv, layout]) await as(OWNER, `update public.cv_documents set status = 'trashed' where id = $1`, [id]);
     await refused(() => as(OWNER, 'delete from public.cv_documents where id = $1', [layout]), /foreign key/);
     await refused(() => add(OWNER, 'Bad', 'x', cv), /has to be a layout/);
   });

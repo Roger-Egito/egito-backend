@@ -148,7 +148,7 @@ describe('which CV the site has', () => {
 
   test('a PDF goes out as it was asked for, even when its CV and layout are gone by then', async () => {
     await put(cv, DESIGNER);
-    await as(ADMIN, `update public.cv_documents set status = 'trashed' where id = any($1)`, [[cv, other, layout]]);
+    for (const id of [cv, other, layout]) await as(ADMIN, `update public.cv_documents set status = 'trashed' where id = $1`, [id]);
     for (const id of [cv, other, layout]) await as(ADMIN, 'delete from public.cv_documents where id = $1', [id]);
     expect(await board()).toMatchObject([{ path: DESIGNER, is_ready: true }]);
     await commit(await board());

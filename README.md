@@ -161,16 +161,31 @@ added it, and the database holds it to these files and to the requests below: no
 function, stored file or channel of the project, and no approving, even for the Owner
 (`check_connected_app` in `*_claude.sql`).
 
-It also edits CVs and game pages, but only the one text that person asked about with "Edit with
-Claude" in the panel, and only while that request is open (`claude_requests`). Files sent along
-are in the request too, and only that person's Claude can read them. One that's already in the
-portfolio's media goes as its path, with a small copy of it if it's a picture. A request whose
-chat ended early can be opened in another one, and comes with the text from before its first
-edit, so Claude does only what's left. Each edit is
-saved like anyone's, marked as made through Claude, and waits under Editing on the Changes page.
-Marking it ready, approving and publishing stay with people. The function checks each edit
-before it saves (`supabase/functions/career/edits.ts`), and reads the words to avoid with the
-project's secret key, so Claude only hears about the ones in its own text.
+It also works on CVs, layouts and game posts, but only for a request someone made with "Edit with
+Claude" in the panel, and only while that request is open (`claude_requests`). It can list, read,
+create, duplicate, rename, edit and delete them, with one set of tools for the three kinds
+(`supabase/functions/career/requests.ts`). Files sent along are in the request too, and only that
+person's Claude can read them. One that's already in the portfolio's media goes as its path, with a
+small copy of it if it's a picture.
+
+- **History:** each action is a row in `claude_actions`, written in the same transaction as the
+  action itself, so what can't be recorded doesn't happen. Nobody writes or deletes those rows
+  directly. People revert through `claude_revert`, which Claude can't call, and which gives back
+  the conflicts instead of going over what someone changed since. Texts are put back by the panel.
+- **Deleting** only marks: a CV or a layout goes to the trash, and a game becomes a saved change
+  that a person publishes or discards. A layout in use can't go to the trash, whoever asks.
+- **Limits:** a CV that was sent only gets duplicated. A change to a layout has to name how many
+  CVs it reaches. Marking ready, approving and publishing stay with people.
+- **Resuming:** `open_request` says what was saved, what Claude left written as missing, and what
+  the person answered since, so another chat can go on from there.
+- **Checks:** each save answers with the words to avoid in the whole text, the page count and the
+  compile errors. The Typst compiler doesn't fit in an Edge Function, so an open panel draws the CV
+  and reports back (`claude_checks`). The save waits up to 12 seconds for that, and says "Not
+  checked" when no panel is open.
+
+The function reads the words to avoid with the project's secret key, so Claude only hears about the
+ones in its own text. It reads games that have no saved change from the draft branch, with the
+`GITHUB_TOKEN` and `PORTFOLIO_REPO` secrets the `portfolio` function uses.
 
 1. Push the migration, then deploy the function:
 

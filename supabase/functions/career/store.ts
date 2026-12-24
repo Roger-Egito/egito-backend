@@ -3,15 +3,19 @@
  * the person who connected Claude. Row Level Security and the database's functions decide what
  * comes back and what's allowed.
  *
- * `admin` skips all of that, so it only reads the words to avoid. A connected app can't read
- * those lists, and Claude only hears about the words that are in its own text.
+ * `admin` skips all of that, so it only reads the words to avoid, and copies files that the
+ * person's own call just read. A connected app can't read those lists, and Claude only hears about
+ * the words that are in its own text.
  */
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { Company } from '../portfolio/words.ts';
-import type { OpenRequest, SentFile } from './requests.ts';
+import { contentTypeOf } from '../portfolio/logic.ts';
+import type { Draft } from './draft.ts';
+import type { Row } from './games.ts';
+import type { Done, Drawn, Item, OpenRequest, SentFile } from './requests.ts';
 import type { ContextFile, Proposal, Store } from './server.ts';
 
-export function databaseStore(asUser: SupabaseClient, admin: SupabaseClient): Store {
+export function databaseStore(asUser: SupabaseClient, admin: SupabaseClient, draft: Draft): Store {
   /** The database's own message is written for whoever reads it, so it goes back as it is. */
   const rows = <T>({ data, error }: { data: unknown; error: { message: string } | null }): T => {
     if (error) throw new Error(error.message);
@@ -43,14 +47,63 @@ export function databaseStore(asUser: SupabaseClient, admin: SupabaseClient): St
     async file(request, place) {
       return rows<SentFile>(await asUser.rpc('claude_file', { request, place }));
     },
-    async save(request, { version, body, updates }) {
-      return rows<boolean>(await asUser.rpc('claude_save', { request, version, body, updates }));
+    async read(request, kind, id) {
+      return rows<Item>(await asUser.rpc('claude_read', { request, item_kind: kind, item_id: id }));
+    },
+    async list(request, kind) {
+      return rows(await asUser.rpc('claude_list', { request, item_kind: kind }));
+    },
+    async rows(request) {
+      return rows<{ items: Row[] }>(await asUser.rpc('claude_list', { request, item_kind: 'post' })).items;
+    },
+    draft,
+    async save(request, { kind, id, version, body, updates, original, originalSha, affected, left, action }) {
+      return rows<boolean>(await asUser.rpc('claude_save', { request, version, body, updates, item_kind: kind, item_id: id, original, original_sha: originalSha, affected, left_to_do: left, action }));
+    },
+    async change(request, { kind, id, action, details, affected, left }) {
+      rows(await asUser.rpc('claude_change', { request, item_kind: kind, item_id: id, action, details, affected, left_to_do: left }));
+    },
+    async create(request, { kind, id, name, body, details, copyOf, files, left }) {
+      const bucket = admin.storage.from('cv-files');
+      const made: string[] = [];
+      try {
+        for (const { from, object } of files) {
+          rows(await bucket.copy(from, object));
+          made.push(object);
+        }
+        rows(await asUser.rpc('claude_create', { request, item_kind: kind, new_id: id, name, body, details, copy_of: copyOf, files: files.map(({ path, object }) => ({ path, object })), left_to_do: left }));
+      } catch (problem) {
+        if (made.length) await bucket.remove(made);
+        throw problem;
+      }
+    },
+    async post(request, { action, slug, title, rows: changes, versions, lists, left }) {
+      return rows<boolean>(await asUser.rpc('claude_post', { request, action, slug, title, changes, versions, lists, left_to_do: left }));
+    },
+    async copyMedia(copies) {
+      const bucket = admin.storage.from('portfolio-media');
+      const made: string[] = [];
+      try {
+        for (const { from, to, sha } of copies) {
+          rows(await (sha === null ? bucket.copy(from, to) : bucket.upload(to, await draft.bytes(sha), { contentType: contentTypeOf(to) })));
+          made.push(to);
+        }
+      } catch (problem) {
+        if (made.length) await bucket.remove(made);
+        throw problem;
+      }
+    },
+    async dropMedia(paths) {
+      rows(await admin.storage.from('portfolio-media').remove(paths));
+    },
+    async drawn(request, id) {
+      return rows<Drawn>(await asUser.rpc('claude_check', { request, doc: id }));
     },
     async answer(request, comment, body) {
       rows(await asUser.rpc('claude_answer', { request, comment, body }));
     },
-    async finish(request, summary) {
-      rows(await asUser.rpc('claude_finish', { request, summary }));
+    async finish(request, summary, outcome) {
+      return rows<Done[]>(await asUser.rpc('claude_finish', { request, summary, outcome }));
     },
     async wordLists() {
       const [names, companies] = await Promise.all([

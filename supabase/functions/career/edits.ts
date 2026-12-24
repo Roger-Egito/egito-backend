@@ -71,6 +71,12 @@ function aboutCompany(kind: Kind, text: string, called: string[]): string {
   return parts.filter((part) => names.some((name) => part.search(name) >= 0)).join('\n');
 }
 
+/** The words to avoid that a whole text has, private ones and those of the companies it names. */
+export function wordsIn(kind: Kind, text: string, lists: WordLists): string[] {
+  const all = [...found(text, lists.never), ...lists.companies.flatMap(({ name, aliases, words }) => found(aboutCompany(kind, text, [name, ...aliases]), words))];
+  return [...new Set(all.map((word) => `"${word}"`))];
+}
+
 /** What a page's tags have wrong: each on its own line, closed, and never inside of the wrong one. */
 export function tagProblems(text: string): string[] {
   const problems: string[] = [];

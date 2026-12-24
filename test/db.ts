@@ -63,13 +63,17 @@ export const PLAYER = '00000000-0000-0000-0000-000000000002';
 
 /**
  * A fresh database: Roger signed in before the migrations ran (the backfill must cover
- * him) and is the admin, and a player signed in after them.
+ * him) and is the admin, and a player signed in after them. `ahead` runs right before one of the
+ * migrations, to leave rows from back then for it to deal with.
  */
-export async function freshDb() {
+export async function freshDb(ahead?: { of: string; run: (db: PGlite) => Promise<unknown> }) {
   const db = new PGlite();
   await db.exec(SUPABASE_STAND_IN);
   await db.query(`insert into auth.users (id, raw_user_meta_data) values ($1, '{"full_name": "Roger"}')`, [ROGER]);
-  for (const file of migrations) await db.exec(readFileSync(new URL(file, MIGRATIONS), 'utf8'));
+  for (const file of migrations) {
+    if (file === ahead?.of) await ahead.run(db);
+    await db.exec(readFileSync(new URL(file, MIGRATIONS), 'utf8'));
+  }
   await db.query(`insert into auth.users (id, raw_user_meta_data) values ($1, '{"name": "Kallista"}')`, [PLAYER]);
   await db.query(`update public.profiles set is_admin = true where id = $1`, [ROGER]);
   return db;

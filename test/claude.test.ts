@@ -6,18 +6,35 @@ import type { PGlite } from '@electric-sql/pglite';
 import { createMcpHandler } from '@modelcontextprotocol/server';
 import { afterEach, beforeAll, beforeEach, describe, expect, test } from 'vitest';
 import { changeSets, checkEdit, fieldProblems, openBrackets, tagProblems } from '../supabase/functions/career/edits.ts';
-import type { OpenRequest, SentFile } from '../supabase/functions/career/requests.ts';
-import { careerServer, type Store } from '../supabase/functions/career/server.ts';
+import { careerServer } from '../supabase/functions/career/server.ts';
+import { databaseStore } from '../supabase/functions/career/store.ts';
 import { authorsOf, commitMessage, type Change } from '../supabase/functions/portfolio/logic.ts';
 import { freshDb } from './db.ts';
+import { adminClient, draftOf, userClient } from './supabase.ts';
 
 const OWNER = '00000000-0000-0000-0000-00000000000a';
 const ADMIN = '00000000-0000-0000-0000-00000000000b';
 const EDITOR = '00000000-0000-0000-0000-00000000000d';
 const LISTS = { never: ['Moon Farm'], companies: [{ name: 'Star Studio', aliases: ['star'], words: ['clone'] }] };
-const SHA = 'a'.repeat(40);
+const ID = '83bb5852-384d-4c64-92cf-696283d83998';
 const PAGE = '---\ntitle: Snake\n---\n\nEat the apples.\n\n<Media image="snake/a.webp" alt="A snake" />\n\nGrow long.\n';
-const PATH = 'src/content/games/snake.mdx';
+const GAMES = 'src/content/games';
+const PATH = `${GAMES}/snake.mdx`;
+/** The draft branch: two games, and what every site has. */
+const FILES: [string, string][] = [
+  [PATH, PAGE],
+  [`${GAMES}/snake.webp`, 'cover'],
+  [`${GAMES}/snake/a.webp`, 'picture'],
+  [`${GAMES}/pong.mdx`, '---\ntitle: "Pong: Again"\nimg: ./pong.webp\ntags: [unity,\n  solo]\nstartDate: 2020\n---\n\nHit the ball.\n'],
+  [`${GAMES}/pong.webp`, 'cover'],
+  [`${GAMES}/order.json`, '[\n  "pong",\n  "snake"\n]\n'],
+  [`${GAMES}/hero.json`, '[\n  "snake"\n]\n'],
+  ['src/config/tags.json', '{ "unity": {}, "solo": {}, "2d": {} }'],
+];
+const branch = new Map(FILES);
+const draft = draftOf(branch);
+/** What's in the buckets. */
+const objects = new Map<string, unknown>();
 
 let db: PGlite;
 let cv: string;
@@ -40,19 +57,15 @@ const one = async <T>(sql: string, params: unknown[] = []) => (await db.query<T>
 /** What store.ts asks the Data API for, as SQL. `meanwhile` runs once, between Claude reading the text and saving it. */
 let meanwhile: (() => Promise<unknown>) | null = null;
 const store = (user: string) =>
-  ({
-    open: async (id) => (await as<{ r: OpenRequest }>(user, 'select public.claude_open($1) as r', [id], true))[0]!.r,
-    file: async (id, place) => (await as<{ f: SentFile }>(user, 'select public.claude_file($1, $2) as f', [id, place], true))[0]!.f,
-    save: async (id, { version, body, updates }) => {
-      const run = meanwhile;
-      meanwhile = null;
+  databaseStore(
+    userClient((sql, params) => as(user, sql, params, true), async (name) => {
+      const run = /save|post/.test(name) ? meanwhile : null;
+      if (run) meanwhile = null;
       await run?.();
-      return (await as<{ saved: boolean }>(user, 'select public.claude_save($1, $2, $3, $4) as saved', [id, version, body, updates && JSON.stringify(updates)], true))[0]!.saved;
-    },
-    answer: async (id, comment, body) => void (await as(user, 'select public.claude_answer($1, $2, $3)', [id, comment, body], true)),
-    finish: async (id, summary) => void (await as(user, 'select public.claude_finish($1, $2)', [id, summary], true)),
-    wordLists: async () => LISTS,
-  }) as Partial<Store> as Store;
+    }),
+    adminClient(LISTS, objects),
+    draft,
+  );
 
 interface Content {
   type: string;
@@ -78,17 +91,29 @@ const call = async (name: string, args: object, user = ADMIN) => (await answerOf
 const save = (request: string, old_text: string, new_text: string, user = ADMIN) => call('save_edit', { request, edits: [{ old_text, new_text }] }, user);
 
 const askCv = async (user = ADMIN, id = cv) => (await as<{ id: string }>(user, `insert into public.claude_requests (document_id, instructions) values ($1, 'Make it shorter') returning id`, [id]))[0]!.id;
-const askPost = async (original: string | null = PAGE) =>
-  (await as<{ id: string }>(ADMIN, `insert into public.claude_requests (game, instructions, original, original_sha) values ('snake', 'Say more about the apples', $1, $2) returning id`, [original, original && SHA]))[0]!.id;
+const askPost = async () => (await as<{ id: string }>(ADMIN, `insert into public.claude_requests (game, instructions) values ('snake', 'Say more about the apples') returning id`))[0]!.id;
 const doc = () => one<{ version: number; content: string }>('select * from public.cv_documents where id = $1', [cv]);
 const change = () => one<{ content: string; base_sha: string; through_claude: boolean; updated_by: string; ready_at: string | null; updated_at: string }>('select * from public.portfolio_changes where path = $1', [PATH]);
 const asked = (id: string) => one<{ saves: number; started_at: unknown; finished_at: unknown; settled_at: unknown; summary: string | null }>('select * from public.claude_requests where id = $1', [id]);
-const edits = async (id: string) => (await db.query<{ before: string; after: string }>('select before, after from public.claude_edits where request_id = $1 order by id', [id])).rows;
+interface Action {
+  id: number;
+  action: string;
+  kind: string;
+  item: string;
+  name: string;
+  before: { content: string };
+  after: { content: string };
+  affects: string[];
+  settled_at: string | null;
+  reverted_at: string | null;
+}
+/** What the history has for a request. */
+const did = async (id: string) => (await db.query<Action>('select * from public.claude_actions where request_id = $1 order by id', [id])).rows;
 const typeCv = async (user: string, body: string) => {
   const { version, content } = await doc();
   await as(user, 'select public.cv_push($1, $2, $3, $4, $5)', [cv, version, JSON.stringify([[[content.length, ...body.split('\n')]]]), body, 'x']);
 };
-const typePost = (user: string, body: string) => as(user, `insert into public.portfolio_changes (path, kind, content, base_sha) values ($1, 'text', $2, $3) on conflict (path) do update set content = excluded.content`, [PATH, body, SHA]);
+const typePost = (user: string, body: string) => as(user, `insert into public.portfolio_changes (path, kind, content, base_sha) values ($1, 'text', $2, $3) on conflict (path) do update set content = excluded.content`, [PATH, body, draft.sha(PATH)]);
 
 beforeAll(async () => {
   db = await freshDb();
@@ -99,7 +124,12 @@ beforeAll(async () => {
   cv = (await as<{ id: string }>(OWNER, `insert into public.cv_documents (kind, name, content, layout_id) values ('cv', 'Designer', E'= Work\\n#project([One])\\nMade a 🎮 game.\\n', $1) returning id`, [layout]))[0]!.id;
   await db.exec('commit');
 }, 60_000);
-beforeEach(() => db.exec('begin'));
+beforeEach(async () => {
+  branch.clear();
+  for (const [path, text] of FILES) branch.set(path, text);
+  objects.clear();
+  await db.exec('begin');
+});
 afterEach(() => db.exec('rollback'));
 
 test('where someone works with Claude is their own choice, and starts as the app', async () => {
@@ -120,7 +150,7 @@ describe('a CV', () => {
     expect((await asked(id)).started_at).not.toBeNull();
 
     const answer = await save(id, 'Made a 🎮 game.', 'Made a small 🎮 game.\nAnd shipped it.');
-    expect(answer).toMatch(/Changes page under Editing/);
+    expect(answer).toMatch(/on the Changes page/);
     expect(answer).toMatch(/isn't on the site/);
     expect((await doc()).content).toBe('= Work\n#project([One])\nMade a small 🎮 game.\nAnd shipped it.\n');
     expect(await one('select updated_by, through_claude, ready_at from public.cv_edits where document_id = $1', [cv])).toEqual({ updated_by: ADMIN, through_claude: true, ready_at: null });
@@ -129,7 +159,7 @@ describe('a CV', () => {
       { through_claude: true, authors: [ADMIN] },
     ]);
 
-    expect(await call('finish_request', { request: id, summary: 'Said more.' })).toContain(`#/claude/${id}`);
+    expect(await call('finish_request', { request: id, outcome: 'done', summary: 'Said more.' })).toContain(`#/claude/${id}`);
     expect(await asked(id)).toMatchObject({ saves: 1, summary: 'Said more.' });
     expect((await asked(id)).finished_at).not.toBeNull();
   });
@@ -151,9 +181,9 @@ describe('a CV', () => {
     await save(id, 'my', 'our');
     expect((await db.query<{ through_claude: boolean }>('select through_claude from public.cv_versions where document_id = $1 order by number', [cv])).rows.map((row) => row.through_claude)).toEqual([false, false, true, false, true]);
     // Two stretches, each only with what Claude did.
-    const [first, second] = await edits(id);
-    expect([first!.before.includes('Two'), first!.after.includes('Made my')]).toEqual([true, true]);
-    expect([second!.before.includes('Made my 🎮 toy'), second!.after.includes('Made our 🎮 toy')]).toEqual([true, true]);
+    const [first, second] = await did(id);
+    expect([first!.before.content.includes('Two'), first!.after.content.includes('Made my')]).toEqual([true, true]);
+    expect([second!.before.content.includes('Made my 🎮 toy'), second!.after.content.includes('Made our 🎮 toy')]).toEqual([true, true]);
   });
 
   test('is not saved over a piece someone changed meanwhile', async () => {
@@ -182,7 +212,7 @@ describe("a game's page", () => {
     const id = await askPost();
     expect(await call('open_request', { request: id })).toContain('Eat the apples.');
     await save(id, 'Eat the apples.', 'Eat the red apples.');
-    expect(await change()).toMatchObject({ content: PAGE.replace('the apples', 'the red apples'), base_sha: SHA, through_claude: true, updated_by: ADMIN });
+    expect(await change()).toMatchObject({ content: PAGE.replace('the apples', 'the red apples'), base_sha: draft.sha(PATH), through_claude: true, updated_by: ADMIN });
     // The next person to type is the one it's from.
     await typePost(EDITOR, PAGE);
     expect(await change()).toMatchObject({ through_claude: false, updated_by: EDITOR });
@@ -193,16 +223,24 @@ describe("a game's page", () => {
     meanwhile = () => typePost(EDITOR, PAGE.replace('Grow long', 'Grow longer'));
     await save(id, 'Eat the apples.', 'Eat the red apples.');
     expect((await change()).content).toBe(PAGE.replace('the apples', 'the red apples').replace('Grow long', 'Grow longer'));
-    expect(await edits(id)).toHaveLength(1);
+    expect(await did(id)).toHaveLength(1);
   });
 
-  test('that was committed or thrown away since asks for a new request', async () => {
-    await typePost(ADMIN, PAGE.replace('Eat', 'Bite'));
-    const [opened, waiting] = [await askPost(), await askPost()];
-    await save(opened, 'Bite', 'Chew');
+  test('that was committed since goes on from the new page', async () => {
+    const id = await askPost();
+    await save(id, 'Eat', 'Chew');
+    branch.set(PATH, PAGE.replace('Eat', 'Chew'));
     await as(ADMIN, 'delete from public.portfolio_changes where path = $1', [PATH]);
-    for (const id of [opened, waiting]) await expect(save(id, 'Eat', 'Chew')).rejects.toThrow(/Press Edit with Claude there again/);
-    expect((await asked(opened)).settled_at).not.toBeNull();
+    expect(await asked(id)).toMatchObject({ settled_at: expect.any(Date) });
+    await save(id, 'Chew the apples', 'Chew all apples');
+    expect(await change()).toMatchObject({ content: PAGE.replace('Eat the', 'Chew all'), base_sha: draft.sha(PATH) });
+    expect(await did(id)).toHaveLength(2);
+    expect((await asked(id)).settled_at).toBeNull();
+  });
+
+  test('that is not anywhere says so', async () => {
+    branch.delete(PATH);
+    await expect(call('open_request', { request: await askPost() })).rejects.toThrow(/no game with the address "snake"/);
   });
 
   test('has its comments answered in the name of Claude for that person', async () => {
@@ -211,7 +249,7 @@ describe("a game's page", () => {
     expect(await call('open_request', { request: id })).toMatch(/by Edu, about the whole text:\n> Which apples\?/);
     await call('answer_comment', { request: id, comment: note, text: 'The red ones now.' });
     expect(await one('select body, author, through_claude from public.portfolio_notes where reply_to = $1', [note])).toEqual({ body: 'The red ones now.', author: ADMIN, through_claude: true });
-    await expect(call('answer_comment', { request: await askCv(), comment: note, text: 'Hi' })).rejects.toThrow(/doesn't exist anymore/);
+    await expect(call('answer_comment', { request: id, comment: ID, text: 'Hi' })).rejects.toThrow(/doesn't exist anymore/);
   });
 });
 
@@ -226,7 +264,7 @@ describe('what it can reach', () => {
 
   test("names the portfolio's own files by the path a page uses, and shows the pictures", async () => {
     const files = [{ name: 'snake/b.webp', type: 'portfolio/picture', content: 'data:image/webp;base64,AAAA' }, { name: 'shared/win.mp4', type: 'portfolio/clip', content: '' }];
-    const id = (await as<{ id: string }>(ADMIN, `insert into public.claude_requests (game, instructions, original, original_sha, files) values ('snake', 'Add these', $1, $2, $3) returning id`, [PAGE, SHA, JSON.stringify(files)]))[0]!.id;
+    const id = (await as<{ id: string }>(ADMIN, `insert into public.claude_requests (game, instructions, files) values ('snake', 'Add these', $1) returning id`, [JSON.stringify(files)]))[0]!.id;
     const shown = await call('open_request', { request: id });
     for (const part of ["1. snake/b.webp (a picture in the portfolio's media)", '2. shared/win.mp4 (a clip', 'image="" for a picture', 'nothing has to be uploaded']) expect(shown).toContain(part);
     expect(await answerOf('open_attachment', { request: id, number: 1 })).toEqual({ type: 'image', data: 'AAAA', mimeType: 'image/webp' });
@@ -257,7 +295,7 @@ describe('what it can reach', () => {
     await save(await askPost(), 'Eat the apples.', 'Eat every apple.');
     const saved = await change();
     expect(saved).toMatchObject({ updated_by: ADMIN, through_claude: true });
-    const changes: Change[] = [{ path: PATH, kind: 'text', content: saved.content, baseSha: SHA, updatedBy: saved.updated_by, updatedAt: saved.updated_at, approvedAt: null, cv: null }];
+    const changes: Change[] = [{ path: PATH, kind: 'text', content: saved.content, baseSha: draft.sha(PATH), updatedBy: saved.updated_by, updatedAt: saved.updated_at, approvedAt: null, cv: null }];
     const names = new Map([[ADMIN, 'Ada']]);
     expect(authorsOf(changes, names)).toEqual(['Ada']);
     expect(commitMessage(changes, new Map(), new Map([['snake', 'Snake']]), names)).toBe('Add Snake page (Ada)');
@@ -265,12 +303,12 @@ describe('what it can reach', () => {
 
   test('can go on in another chat after one that ended early, which sees what was done', async () => {
     const request = await askPost();
-    expect(await call('open_request', { request })).not.toContain('Part of this is done already');
+    expect(await call('open_request', { request })).not.toContain('started before');
     await save(request, 'Eat the apples.', 'Eat the red apples.');
     await typePost(EDITOR, (await change()).content.replace('Grow long.', 'Grow very long.'));
 
     const again = await call('open_request', { request });
-    expect(again).toContain('Part of this is done already: 1 edit was saved');
+    expect(again).toMatch(/started before[^]*- edited the page of the game "Snake"/);
     const [, before, now] = /from before those edits, only to compare =====\n([^]+)\n\n===== The text as it is now =====\n([^]+)$/.exec(again)!;
     expect(before).toBe(PAGE);
     expect(now).toBe((await change()).content);
@@ -280,10 +318,10 @@ describe('what it can reach', () => {
     await expect(call('open_request', { request })).rejects.toThrow(/stopped/);
     await as(ADMIN, 'update public.claude_requests set stopped_at = null where id = $1', [request]);
     await save(request, 'red apples', 'ripe red apples');
-    await call('finish_request', { request, summary: 'Said more about the apples.' });
+    await call('finish_request', { request, outcome: 'done', summary: 'Said more about the apples.' });
     expect(await asked(request)).toMatchObject({ saves: 2, summary: 'Said more about the apples.' });
     // More asked in a finished chat isn't a leftover.
-    expect(await call('open_request', { request })).not.toContain('Part of this is done already');
+    expect(await call('open_request', { request })).not.toContain('started before');
   });
 
   test('ends when someone presses Stop', async () => {
@@ -297,7 +335,7 @@ describe('what it can reach', () => {
     const [ofCv, ofPost] = [await askCv(), await askPost()];
     await save(ofCv, 'Made', 'Built');
     await save(ofPost, 'Eat', 'Chew');
-    const ids = async (user: string) => (await as<{ request_id: string }>(user, 'select request_id from public.claude_edits')).map((row) => row.request_id).sort();
+    const ids = async (user: string) => (await as<{ request_id: string }>(user, 'select request_id from public.claude_actions')).map((row) => row.request_id).sort();
     expect(await ids(OWNER)).toEqual([ofCv, ofPost].sort());
     expect(await ids(EDITOR)).toEqual([ofPost]);
   });
@@ -308,9 +346,80 @@ describe('what it can reach', () => {
     await as(ADMIN, 'select public.cv_set_ready($1, true)', [cv]);
     await as(OWNER, 'select public.cv_approve($1, $2)', [cv, (await doc()).version]);
     expect((await asked(id)).settled_at).not.toBeNull();
-    await db.query(`update public.claude_requests set heard_at = now() - interval '31 days' where id = $1`, [id]);
+    // What it did is history. One that did nothing isn't.
+    const idle = await askCv();
+    await db.query(`update public.claude_requests set heard_at = now() - interval '31 days', files = '[{"name": "a", "type": "text/plain", "content": "x"}]'`);
     await askPost();
-    expect((await db.query('select 1 from public.claude_requests where id = $1', [id])).rows).toEqual([]);
+    const kept = (await db.query<{ id: string; files: unknown[] }>('select id, files from public.claude_requests where id = any ($1)', [[id, idle]])).rows;
+    expect(kept).toEqual([{ id, files: [] }]);
+  });
+});
+
+describe('its answer', () => {
+  const current = async (user: string) => (await as<{ r: { id: string; outcome: string; summary: string; reply: string | null; settled_at: string | null }[] }>(user, 'select public.claude_current() as r'))[0]!.r;
+  const finish = (request: string, outcome: string, summary = 'What I say.') => call('finish_request', { request, outcome, summary });
+
+  test('says what was really saved, whatever Claude claims', async () => {
+    const id = await askCv();
+    const nothing = await finish(id, 'done', 'I rewrote the summary.');
+    expect(nothing).toMatch(/Nothing was saved for this request, so nothing changed/);
+    expect(nothing).not.toMatch(/review it|#\/claude\//);
+    expect(nothing).toContain('#/changes');
+
+    await save(id, 'Made', 'Built');
+    const one = await finish(id, 'partly');
+    expect(one).toMatch(/- edited the CV "Designer"[^]*waits there for them to review it/);
+    expect(one).toContain(`#/claude/${id}`);
+  });
+
+  test('is kept whole with how it went, and only one of the four', async () => {
+    const id = await askCv();
+    const long = 'Word '.repeat(400).trim();
+    await finish(id, 'question', long);
+    expect(await current(ADMIN)).toMatchObject([{ id, outcome: 'question', summary: long, reply: null }]);
+    await expect(finish(id, 'maybe')).rejects.toThrow(/outcome/);
+    // The connector from before this one doesn't say how it went.
+    await as(ADMIN, 'select public.claude_finish($1, $2)', [id, 'Done it.'], true);
+    expect(await current(ADMIN)).toMatchObject([{ outcome: 'done', summary: 'Done it.' }]);
+  });
+
+  test('stays after the edits are approved, until the person closes it', async () => {
+    const id = await askCv();
+    await save(id, 'Made', 'Built');
+    await finish(id, 'done');
+    await as(OWNER, 'select public.cv_approve($1, $2)', [cv, (await doc()).version]);
+    expect(await current(ADMIN)).toMatchObject([{ id, settled_at: expect.any(String) }]);
+    // It was for someone else, and nothing of it waits anymore.
+    expect(await current(OWNER)).toEqual([]);
+    await as(ADMIN, 'select public.claude_dismiss($1)', [id]);
+    expect(await current(ADMIN)).toEqual([]);
+  });
+
+  test('can be answered by whoever asked, which Claude reads when it opens the request again', async () => {
+    const id = await askCv();
+    await expect(as(ADMIN, 'select public.claude_reply($1, $2)', [id, 'Hi'])).rejects.toThrow(/Only whoever asked/);
+    await finish(id, 'question', 'Which game should go first?');
+    await expect(as(OWNER, 'select public.claude_reply($1, $2)', [id, 'Snake'])).rejects.toThrow(/Only whoever asked/);
+    await expect(as(ADMIN, 'select public.claude_reply($1, $2)', [id, 'Snake'], true)).rejects.toThrow(/can answer Claude/);
+    await expect(as(ADMIN, 'select public.claude_reply($1, $2)', [id, ' '])).rejects.toThrow(/check constraint/);
+    await as(ADMIN, 'select public.claude_reply($1, $2)', [id, 'Snake goes first.']);
+    expect(await current(ADMIN)).toMatchObject([{ reply: 'Snake goes first.' }]);
+
+    const shown = await call('open_request', { request: id });
+    expect(shown).toMatch(/You \(question\):\n> Which game should go first\?\nThe person:\n> Snake goes first\./);
+    await finish(id, 'done');
+    expect((await current(ADMIN))[0]).toMatchObject({ outcome: 'done', reply: null });
+    expect(await call('open_request', { request: id })).not.toContain('The person:');
+  });
+
+  test("is only written by Claude's functions and closed for oneself", async () => {
+    const id = await askCv();
+    await finish(id, 'blocked');
+    await expect(as(ADMIN, `insert into public.claude_messages (request_id, body) values ($1, 'x')`, [id])).rejects.toThrow(/permission denied/);
+    await expect(as(ADMIN, 'delete from public.claude_messages')).rejects.toThrow(/permission denied/);
+    await as(OWNER, 'select public.claude_dismiss($1)', [id]);
+    expect(await current(ADMIN)).toHaveLength(1);
+    expect(await as(EDITOR, 'select body from public.claude_messages')).toEqual([]);
   });
 });
 
