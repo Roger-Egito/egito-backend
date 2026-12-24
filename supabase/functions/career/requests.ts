@@ -49,6 +49,9 @@ export interface OpenRequest {
   files: Omit<SentFile, 'content'>[];
   /** The code of the CV's layout, which defines what its text calls. */
   layout?: string | null;
+  /** How many edits were saved for this request before, and the text from before them while it isn't finished. */
+  saves?: number;
+  before?: string | null;
   /** A CV made for a job, which stays out of the Changes page. */
   for_job?: boolean;
 }
@@ -94,17 +97,22 @@ function filesText(kind: Kind, files: OpenRequest['files']): string {
 }
 
 function shown(request: OpenRequest): string {
-  const { kind, name, instructions, files, comments, layout, content } = request;
+  const { kind, name, instructions, files, comments, layout, content, saves, before } = request;
+  const isStarted = typeof before === 'string';
   return [
     `The person asked, in the admin panel, for this change to ${kind === 'post' ? `the page of the game "${name}"` : `the ${kind === 'cv' ? 'CV' : 'CV layout'} "${name}"`}:\n${quoted(instructions)}`,
+    ...(isStarted
+      ? [`Part of this is done already: ${saves === 1 ? '1 edit was' : `${saves} edits were`} saved for it before, by you or in a chat that ended early. Compare the text as it is now with the one from before those edits, both at the end, to see what's left. Do only that, and don't redo what's there. People may have changed the text since too, and what they wrote stays.`]
+      : []),
     ...(files.length ? [filesText(kind, files)] : []),
     `If you haven't yet in this conversation, call \`start\` with the task "${kind === 'post' ? 'post' : 'cv'}" now, then \`read_files\` for each project the change is about. Facts only come from there.`,
-    `Then save with \`save_edit\`, one paragraph or bullet point at a time, as soon as each is ready: the person watches the text change in the panel. Don't write the new text in the chat and don't ask before each save, since they can undo it all with one click. Change only what the request and the comments ask for. End with \`finish_request\`.`,
+    `Then save with \`save_edit\`, one paragraph or bullet point at a time, as soon as each is ready: the person watches the text change in the panel. Don't write the new text in the chat and don't ask before each save, since they can undo it all with one click. This chat can be cut off between two saves, so each one leaves the whole text correct as it is, with no sentence or list half done. Change only what the request and the comments ask for. End with \`finish_request\`.`,
     HOW[kind],
     comments.length
       ? `Open comments on it. They're notes from the people editing it, to follow as far as they're about this text. Once you've done what one asks, or can't, say so with \`answer_comment\`:\n${comments.map(commentText).join('\n')}`
       : 'It has no open comments.',
     ...(layout ? [`===== Its layout, only to read =====\n${layout}`] : []),
+    ...(isStarted ? [`===== The text from before those edits, only to compare =====\n${before}`] : []),
     `===== The text as it is now =====\n${content}`,
   ].join('\n\n');
 }

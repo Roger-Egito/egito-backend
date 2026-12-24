@@ -263,6 +263,29 @@ describe('what it can reach', () => {
     expect(commitMessage(changes, new Map(), new Map([['snake', 'Snake']]), names)).toBe('Add Snake page (Ada)');
   });
 
+  test('can go on in another chat after one that ended early, which sees what was done', async () => {
+    const request = await askPost();
+    expect(await call('open_request', { request })).not.toContain('Part of this is done already');
+    await save(request, 'Eat the apples.', 'Eat the red apples.');
+    await typePost(EDITOR, (await change()).content.replace('Grow long.', 'Grow very long.'));
+
+    const again = await call('open_request', { request });
+    expect(again).toContain('Part of this is done already: 1 edit was saved');
+    const [, before, now] = /from before those edits, only to compare =====\n([^]+)\n\n===== The text as it is now =====\n([^]+)$/.exec(again)!;
+    expect(before).toBe(PAGE);
+    expect(now).toBe((await change()).content);
+
+    // Stopped in the panel and let go on again.
+    await as(ADMIN, 'update public.claude_requests set stopped_at = now() where id = $1', [request]);
+    await expect(call('open_request', { request })).rejects.toThrow(/stopped/);
+    await as(ADMIN, 'update public.claude_requests set stopped_at = null where id = $1', [request]);
+    await save(request, 'red apples', 'ripe red apples');
+    await call('finish_request', { request, summary: 'Said more about the apples.' });
+    expect(await asked(request)).toMatchObject({ saves: 2, summary: 'Said more about the apples.' });
+    // More asked in a finished chat isn't a leftover.
+    expect(await call('open_request', { request })).not.toContain('Part of this is done already');
+  });
+
   test('ends when someone presses Stop', async () => {
     const id = await askCv();
     await save(id, 'Made', 'Built');

@@ -16,6 +16,7 @@ in the other.
 | Path | What it is |
 | --- | --- |
 | `supabase/migrations` | Tables, Row Level Security and policies, in order |
+| `supabase/migrations/*_characters.sql` | Wander's character sheets and their images, each person's own, for admins and the Alpha group for now |
 | `supabase/migrations/*_cvs.sql` | The panel's private CV library, for the Owner and Admins only |
 | `supabase/migrations/*_cv_site.sql` | A CV's PDF that replaces one on the site, as a change that says what it was made from |
 | `supabase/migrations/*_cv_review.sql` | The review of edits to a CV's code, which stays in the database |
@@ -163,7 +164,9 @@ function, stored file or channel of the project, and no approving, even for the 
 It also edits CVs and game pages, but only the one text that person asked about with "Edit with
 Claude" in the panel, and only while that request is open (`claude_requests`). Files sent along
 are in the request too, and only that person's Claude can read them. One that's already in the
-portfolio's media goes as its path, with a small copy of it if it's a picture. Each edit is
+portfolio's media goes as its path, with a small copy of it if it's a picture. A request whose
+chat ended early can be opened in another one, and comes with the text from before its first
+edit, so Claude does only what's left. Each edit is
 saved like anyone's, marked as made through Claude, and waits under Editing on the Changes page.
 Marking it ready, approving and publishing stay with people. The function checks each edit
 before it saves (`supabase/functions/career/edits.ts`), and reads the words to avoid with the
