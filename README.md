@@ -162,7 +162,8 @@ function, stored file or channel of the project, and no approving, even for the 
 
 It also edits CVs and game pages, but only the one text that person asked about with "Edit with
 Claude" in the panel, and only while that request is open (`claude_requests`). Files sent along
-are in the request too, and only that person's Claude can read them. Each edit is
+are in the request too, and only that person's Claude can read them. One that's already in the
+portfolio's media goes as its path, with a small copy of it if it's a picture. Each edit is
 saved like anyone's, marked as made through Claude, and waits under Editing on the Changes page.
 Marking it ready, approving and publishing stay with people. The function checks each edit
 before it saves (`supabase/functions/career/edits.ts`), and reads the words to avoid with the

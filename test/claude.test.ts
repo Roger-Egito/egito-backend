@@ -224,6 +224,19 @@ describe('what it can reach', () => {
     await expect(as(ADMIN, `insert into public.claude_requests (document_id, instructions, asked_by) values ($1, 'x', $2)`, [cv, OWNER])).rejects.toThrow(/permission denied/);
   });
 
+  test("names the portfolio's own files by the path a page uses, and shows the pictures", async () => {
+    const files = [{ name: 'snake/b.webp', type: 'portfolio/picture', content: 'data:image/webp;base64,AAAA' }, { name: 'shared/win.mp4', type: 'portfolio/clip', content: '' }];
+    const id = (await as<{ id: string }>(ADMIN, `insert into public.claude_requests (game, instructions, original, original_sha, files) values ('snake', 'Add these', $1, $2, $3) returning id`, [PAGE, SHA, JSON.stringify(files)]))[0]!.id;
+    const shown = await call('open_request', { request: id });
+    for (const part of ["1. snake/b.webp (a picture in the portfolio's media)", '2. shared/win.mp4 (a clip', 'image="" for a picture', 'nothing has to be uploaded']) expect(shown).toContain(part);
+    expect(await answerOf('open_attachment', { request: id, number: 1 })).toEqual({ type: 'image', data: 'AAAA', mimeType: 'image/webp' });
+    expect(await call('open_attachment', { request: id, number: 2 })).toMatch(/shared\/win\.mp4 is a clip/);
+
+    // It's known to exist, unlike a path Claude came up with.
+    expect(await save(id, 'Grow long.', 'Grow long.\n\n<Media image="snake/b.webp" alt="A long snake" />')).not.toMatch(/exists/);
+    expect(await save(id, 'Eat the apples.', 'Eat the apples.\n\n<Media image="snake/c.webp" alt="An apple" />')).toMatch(/whether snake\/c\.webp exists/);
+  });
+
   test('includes the files sent along, one at a time, and nobody else reads them', async () => {
     const files = [{ name: 'job.txt', type: 'text/plain', content: 'We make farm games.' }, { name: 'Pasted image', type: 'image/webp', content: 'AAAA' }];
     const send = (what: unknown) => as<{ id: string }>(ADMIN, `insert into public.claude_requests (document_id, instructions, files) values ($1, 'x', $2) returning id`, [cv, JSON.stringify(what)]);

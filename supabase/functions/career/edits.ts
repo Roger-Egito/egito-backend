@@ -125,9 +125,10 @@ export function openBrackets(text: string): string {
 
 /**
  * What's wrong with an edit. A problem in `stop` keeps it from being saved. One in `look` is
- * worth telling the person, who can have a reason for it.
+ * worth telling the person, who can have a reason for it. `media` has the paths of pictures and
+ * clips known to exist.
  */
-export function checkEdit(kind: Kind, before: string, after: string, lists: WordLists): { stop: string[]; look: string[] } {
+export function checkEdit(kind: Kind, before: string, after: string, lists: WordLists, media: string[] = []): { stop: string[]; look: string[] } {
   const stop: string[] = [];
   const look: string[] = [];
   for (const word of new Set(added(found(before, lists.never), found(after, lists.never)))) stop.push(`"${word}" has to stay private. Leave it out, and don't hint at it.`);
@@ -141,6 +142,6 @@ export function checkEdit(kind: Kind, before: string, after: string, lists: Word
     for (const word of new Set(added(was!, is!))) look.push(`The rules for ${name} leave "${word}" out. Say it another way, unless the person asked for that word.`);
   }
   const pictures = (text: string) => [...text.matchAll(/<Media\b[^>]*\s(?:image|video)="([^"]+)"/g)].map((match) => match[1]!);
-  if (kind === 'post') for (const path of new Set(added(pictures(before), pictures(after)))) look.push(`Nothing here can tell whether ${path} exists. The editor marks it if it doesn't.`);
+  if (kind === 'post') for (const path of new Set(added([...pictures(before), ...media], pictures(after)))) look.push(`Nothing here can tell whether ${path} exists. The editor marks it if it doesn't.`);
   return { stop, look };
 }
