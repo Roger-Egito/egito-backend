@@ -2,7 +2,7 @@
  * The Store port (actions.ts) over Supabase. Reads and saves go through the caller's own
  * session, so Row Level Security decides what they reach, exactly as in the panel. Only
  * what no member may do through the API (clearing committed changes saved by a higher
- * role, writing deleted games) or see (the words to avoid) uses the secret key.
+ * role, writing deleted games and which CV the site has, telling the panels about a commit) or see (the words to avoid) uses the secret key.
  */
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { Deletion, Member, NewChange, Store } from './actions.ts';
@@ -19,6 +19,10 @@ interface ChangeRow {
   updated_by: string | null;
   updated_at: string;
   approved_at: string | null;
+  cv_id: string | null;
+  cv_version: number | null;
+  cv_layout_id: string | null;
+  cv_layout_version: number | null;
 }
 
 function fail(what: string, error: { message: string } | null): asserts error is null {
@@ -28,7 +32,7 @@ function fail(what: string, error: { message: string } | null): asserts error is
 export function supabaseStore(asUser: SupabaseClient, admin: SupabaseClient): Store {
   return {
     async changes() {
-      const { data, error } = await asUser.from('portfolio_changes').select('path, kind, content, base_sha, updated_by, updated_at, approved_at');
+      const { data, error } = await asUser.from('portfolio_changes').select('path, kind, content, base_sha, updated_by, updated_at, approved_at, cv_id, cv_version, cv_layout_id, cv_layout_version');
       fail('Reading saved changes', error);
       return (data as ChangeRow[]).map((row): Change => ({
         path: row.path,
@@ -38,6 +42,7 @@ export function supabaseStore(asUser: SupabaseClient, admin: SupabaseClient): St
         updatedBy: row.updated_by,
         updatedAt: row.updated_at,
         approvedAt: row.approved_at,
+        cv: row.cv_id === null || row.cv_version === null ? null : { id: row.cv_id, version: row.cv_version, layoutId: row.cv_layout_id, layoutVersion: row.cv_layout_version },
       }));
     },
 
@@ -85,6 +90,11 @@ export function supabaseStore(asUser: SupabaseClient, admin: SupabaseClient): St
       fail('Saving changes', error);
     },
 
+    async recordPdf(path, cv) {
+      const { error } = await admin.rpc('cv_published', { path, doc: cv?.id ?? null, version: cv?.version ?? null, layout_id: cv?.layoutId ?? null, layout_version: cv?.layoutVersion ?? null });
+      fail(`Recording which CV ${path} is`, error);
+    },
+
     async clear(changes) {
       for (const change of changes) {
         // Matching updated_at leaves alone a change someone saved again during the commit.
@@ -108,6 +118,11 @@ export function supabaseStore(asUser: SupabaseClient, admin: SupabaseClient): St
     async forgetDeletions(slugs) {
       const { error } = await admin.from('portfolio_deletions').delete().in('slug', slugs);
       fail('Forgetting restored games', error);
+    },
+
+    async announce() {
+      const { error } = await admin.rpc('portfolio_announce_site');
+      if (error) console.error(`Announcing the site: ${error.message}`);
     },
   };
 }

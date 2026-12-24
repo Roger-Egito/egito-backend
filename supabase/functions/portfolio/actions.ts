@@ -6,6 +6,7 @@
 import type { GitHubApi } from './github.ts';
 import {
   type Change,
+  type CvPdf,
   type ChecksState,
   type Role,
   allowedChanges,
@@ -88,10 +89,14 @@ export interface Store {
   deletion(slug: string): Promise<Deletion | null>;
   /** Saves changes as the caller, so the database's checks apply. Uploads go first. */
   save(changes: NewChange[], uploads: { path: string; bytes: Uint8Array; contentType: string }[]): Promise<void>;
+  /** Writes down which of the library's CVs a committed PDF is, or none (null). */
+  recordPdf(path: string, cv: CvPdf | null): Promise<void>;
   /** Clears committed changes and their uploads, unless someone saved them again since. */
   clear(changes: Change[]): Promise<void>;
   recordDeletions(rows: { slug: string; commitSha: string; position: number; deletedBy: string | null }[]): Promise<void>;
   forgetDeletions(slugs: string[]): Promise<void>;
+  /** Tells every open panel that the draft or the site changed. Never fails: by then it has. */
+  announce(): Promise<void>;
 }
 
 /** A refusal the panel should show as is, with the HTTP status to send. */
@@ -220,8 +225,13 @@ export async function commit(gh: GitHubApi, store: Store, only?: string[]): Prom
   }
   const entries = treeEntries(allowed, tree, blobs);
   const files = entries.map((entry) => entry.path);
-  if (entries.length === 0) {
+  const finish = async () => {
+    for (const change of allowed.filter(({ path }) => path.endsWith('.pdf'))) await store.recordPdf(change.path, change.cv);
     await store.clear(allowed);
+    await store.announce();
+  };
+  if (entries.length === 0) {
+    await finish();
     return { commit: null, message: null, files, skipped, pull: null };
   }
 
@@ -243,7 +253,7 @@ export async function commit(gh: GitHubApi, store: Store, only?: string[]): Prom
   if (restored.length) await store.forgetDeletions(restored);
 
   const pull = (await gh.openPull(DRAFT, MAIN)) ?? (await openDraftPull(gh));
-  await store.clear(allowed);
+  await finish();
   return { commit: sha, message, files, skipped, pull: { number: pull.number, url: pull.html_url } };
 }
 
@@ -424,7 +434,7 @@ const openDraftPull = (gh: GitHubApi) =>
  * The second half of publishing: merges draft into main, only at a head whose checks
  * passed. A draft with no pull request (code pushed to it by hand) gets one first.
  */
-export async function publish(gh: GitHubApi): Promise<{ merged: string; pull: number }> {
+export async function publish(gh: GitHubApi, store: Pick<Store, 'announce'>): Promise<{ merged: string; pull: number }> {
   let pull = await gh.openPull(DRAFT, MAIN);
   if (!pull) {
     if (!(await gh.branchSha(DRAFT)) || (await gh.changedFiles(MAIN, DRAFT)).length === 0) throw new Refusal(409, 'There is nothing to publish.');
@@ -436,6 +446,7 @@ export async function publish(gh: GitHubApi): Promise<{ merged: string; pull: nu
     throw new Refusal(409, state === 'pending' ? 'Checks are still running.' : state === 'missing' ? 'Checks haven\'t run on the draft yet.' : 'Checks failed on the draft.', { checks: state });
   }
   const merged = await gh.mergePull(pull.number, pull.head.sha, 'Publish draft');
+  await store.announce();
   return { merged, pull: pull.number };
 }
 

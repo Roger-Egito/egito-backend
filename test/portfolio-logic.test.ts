@@ -39,6 +39,7 @@ const change = (path: string, kind: Change['kind'] = 'text', extra: Partial<Chan
   updatedBy: 'ana',
   updatedAt: '2026-11-26T10:00:00Z',
   approvedAt: null,
+  cv: null,
   ...extra,
 });
 const treeOf = (files: Record<string, string>) =>

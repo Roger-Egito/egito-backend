@@ -126,6 +126,16 @@ export interface Change {
   updatedAt: string;
   /** When an Admin approved it for publishing, or null. */
   approvedAt: string | null;
+  /** The library's CV that a PDF was built from. Null for any other file. */
+  cv: CvPdf | null;
+}
+
+/** A CV, and the versions of its text and its layout that a PDF of it has. */
+export interface CvPdf {
+  id: string;
+  version: number;
+  layoutId: string | null;
+  layoutVersion: number | null;
 }
 
 /** A file in a git tree, as the Git Data API lists it. */

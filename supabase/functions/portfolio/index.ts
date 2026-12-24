@@ -109,7 +109,7 @@ Deno.serve(async (request) => {
         return reply(await words(store, files as WordFile[]));
       }
       case 'publish':
-        return reply(await publish(gh));
+        return reply(await publish(gh, store));
       case 'restore':
         if (!isSlug(body.slug)) return reply({ error: 'Restore needs a game slug.' }, 400);
         return reply(await restore(gh, store, body.slug));

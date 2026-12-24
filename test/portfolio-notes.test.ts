@@ -52,7 +52,7 @@ test('nobody else reads, adds or hears about them', async () => {
   await add(OWNER, 'One');
   const hears = async (user: string) => {
     await db.query(`select set_config('realtime.topic', 'posts', false)`);
-    return (await as(user, 'select 1 from realtime.messages')).length;
+    return (await as(user, `select 1 from realtime.messages where event = 'notes'`)).length;
   };
   expect(await hears(EDITOR)).toBe(1);
   expect(await hears(PLAYER)).toBe(0);

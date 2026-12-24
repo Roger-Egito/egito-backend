@@ -5,7 +5,7 @@
 import { beforeEach, describe, expect, test } from 'vitest';
 import { commit, content, type Deletion, history, type Member, type NewChange, pending, publish, Refusal, restore, status, type Store, version, words } from '../supabase/functions/portfolio/actions.ts';
 import type { GitHubApi, MergeResult, PullRequest } from '../supabase/functions/portfolio/github.ts';
-import { type Change, fromBase64, PANEL_AUTHOR_EMAIL, toBase64, type TreeEntry, type TreeFile, type WorkflowRun } from '../supabase/functions/portfolio/logic.ts';
+import { type Change, type CvPdf, fromBase64, PANEL_AUTHOR_EMAIL, toBase64, type TreeEntry, type TreeFile, type WorkflowRun } from '../supabase/functions/portfolio/logic.ts';
 import { wordPattern } from '../supabase/functions/portfolio/words.ts';
 
 const text = (s: string) => toBase64(new TextEncoder().encode(s));
@@ -208,7 +208,7 @@ class FakeStore implements Store {
   add(path: string, kind: Change['kind'], value: string | null, baseSha: string | null, updatedBy = 'ana', approved = true) {
     if (kind === 'file') this.uploads.set(path, new TextEncoder().encode(value!));
     this.rows = this.rows.filter((r) => r.path !== path);
-    this.rows.push({ path, kind, content: kind === 'text' ? value : null, baseSha, updatedBy, updatedAt: `t${++this.clock}`, approvedAt: approved ? 'approved' : null });
+    this.rows.push({ path, kind, content: kind === 'text' ? value : null, baseSha, updatedBy, updatedAt: `t${++this.clock}`, approvedAt: approved ? 'approved' : null, cv: null });
   }
 
   async changes() {
@@ -233,8 +233,13 @@ class FakeStore implements Store {
     for (const u of uploads) this.uploads.set(u.path, u.bytes);
     for (const c of changes) {
       this.rows = this.rows.filter((r) => r.path !== c.path);
-      this.rows.push({ ...c, updatedBy: this.caller, updatedAt: `t${++this.clock}`, approvedAt: null });
+      this.rows.push({ ...c, updatedBy: this.caller, updatedAt: `t${++this.clock}`, approvedAt: null, cv: null });
     }
+  }
+  /** What the site's PDFs were recorded as, with how many changes were still there. */
+  pdfs: [string, CvPdf | null, number][] = [];
+  async recordPdf(path: string, cv: CvPdf | null) {
+    this.pdfs.push([path, cv, this.rows.length]);
   }
   async clear(changes: Change[]) {
     for (const c of changes) {
@@ -248,6 +253,11 @@ class FakeStore implements Store {
   }
   async forgetDeletions(slugs: string[]) {
     for (const slug of slugs) this.deletions.delete(slug);
+  }
+  /** How many changes were still there each time the panels were told. */
+  announced: number[] = [];
+  async announce() {
+    this.announced.push(this.rows.length);
   }
 }
 
@@ -416,6 +426,19 @@ describe('commit', () => {
     expect(gh.filesAt('draft')['src/content/games/destrua.mdx']).toBe('new destrua');
     expect(gh.filesAt('draft')['src/content/games/hotel-77.mdx']).toBe(SITE['src/content/games/hotel-77.mdx']);
     expect(store.rows.map((row) => row.path)).toEqual(['src/content/games/hotel-77.mdx']);
+  });
+
+  test('records which CV a PDF is before clearing it, and that one uploaded by hand is none', async () => {
+    const cv = { id: 'some-cv', version: 4, layoutId: 'some-layout', layoutVersion: 2 };
+    store.add('public/Roger_Egito_CV.pdf', 'file', 'general', null);
+    store.add('public/Roger_Egito_CV_Designer.pdf', 'file', 'designer', null);
+    store.rows[1].cv = cv;
+    store.add('src/content/games/destrua.mdx', 'text', 'new destrua', await shaOf('main', 'src/content/games/destrua.mdx'));
+
+    await commit(gh, store);
+
+    expect(store.pdfs).toEqual([['public/Roger_Egito_CV.pdf', null, 3], ['public/Roger_Egito_CV_Designer.pdf', cv, 3]]);
+    expect(store.rows).toEqual([]);
   });
 
   test('merges main into draft first, so edits made on main stay', async () => {
@@ -684,22 +707,22 @@ describe('status and publish', () => {
   });
 
   test('publish is refused until checks pass on the draft head', async () => {
-    await expect(publish(gh)).rejects.toThrow(/nothing to publish/);
+    await expect(publish(gh, store)).rejects.toThrow(/nothing to publish/);
     const head = await draftWithPull();
-    await expect(publish(gh)).rejects.toThrow(/haven't run/);
+    await expect(publish(gh, store)).rejects.toThrow(/haven't run/);
     gh.runs.set(head, { status: 'in_progress', conclusion: null, html_url: '' });
-    await expect(publish(gh)).rejects.toThrow(/still running/);
+    await expect(publish(gh, store)).rejects.toThrow(/still running/);
     gh.runs.set(head, { status: 'completed', conclusion: 'failure', html_url: '' });
-    await expect(publish(gh)).rejects.toThrow(/failed/);
+    await expect(publish(gh, store)).rejects.toThrow(/failed/);
     expect(gh.merges).toEqual([]);
   });
 
   test('publish opens the pull request for a draft pushed by hand, and finds nothing to publish when draft matches main', async () => {
     gh.branches.set('draft', gh.branches.get('main')!);
-    await expect(publish(gh)).rejects.toThrow(/nothing to publish/);
+    await expect(publish(gh, store)).rejects.toThrow(/nothing to publish/);
     const head = gh.write('draft', { 'src/config/tags.ts': 'export const tags = ["new"];\n' }, 'Add a tag');
     gh.runs.set(head, { status: 'completed', conclusion: 'success', html_url: '' });
-    const result = await publish(gh);
+    const result = await publish(gh, store);
     expect(result.pull).toBe(1);
     expect(gh.merges).toEqual([{ number: 1, sha: head }]);
   });
@@ -707,8 +730,11 @@ describe('status and publish', () => {
   test('publish merges the pull request at the head whose checks passed', async () => {
     const head = await draftWithPull();
     gh.runs.set(head, { status: 'completed', conclusion: 'success', html_url: '' });
-    const result = await publish(gh);
+    // The panels hear about the commit once its changes are gone, and then about the publish.
+    expect(store.announced).toEqual([0]);
+    const result = await publish(gh, store);
     expect(result.pull).toBe(1);
     expect(gh.merges).toEqual([{ number: 1, sha: head }]);
+    expect(store.announced).toEqual([0, 0]);
   });
 });

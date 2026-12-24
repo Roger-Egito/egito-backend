@@ -17,6 +17,8 @@ in the other.
 | --- | --- |
 | `supabase/migrations` | Tables, Row Level Security and policies, in order |
 | `supabase/migrations/*_cvs.sql` | The panel's private CV library, for the Owner and Admins only |
+| `supabase/migrations/*_cv_site.sql` | A CV's PDF that replaces one on the site, as a change that says what it was made from |
+| `supabase/migrations/*_cv_review.sql` | The review of edits to a CV's code, which stays in the database |
 | `supabase/functions/portfolio` | The portfolio panel's Edge Function: reads the site, commits to `draft`, publishes |
 | `supabase/functions/wander-sheets` | Reads and writes Wander Data for Wander's Editor, so no Google token reaches the browser |
 | `supabase/functions/career` | The connector that gives Claude my career context, an MCP server over the tables of `*_context.sql` |
@@ -140,6 +142,11 @@ words are on them.
 
 The function's `analytics` action sends only the read key. It works once the collector
 stops asking for an approved device too.
+
+Open panels hear about changes on the private Realtime channel `posts`. Triggers on the tables
+announce them (`portfolio_announce` and `portfolio_announce_change`), and the function says when it
+commits or publishes (`portfolio_announce_site`). A table the panel shows to several people needs one
+of those triggers, or its page only updates on a refresh.
 
 ### Career context
 

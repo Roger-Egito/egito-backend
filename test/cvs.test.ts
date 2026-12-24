@@ -234,19 +234,19 @@ describe('channels', () => {
 });
 
 describe('editing', () => {
-  test('one session is one version in the history', async () => {
+  test('one session is one version in the history, after the text it was made with', async () => {
     await save(OWNER, cv, 1, 'text 2');
     await save(OWNER, cv, 2, 'text 3');
-    expect(await versions(cv)).toEqual([{ number: 3, content: 'text 3', authors: [OWNER] }]);
+    expect(await versions(cv)).toEqual([{ number: 1, content: 'text 1', authors: [OWNER] }, { number: 3, content: 'text 3', authors: [OWNER] }]);
     await db.query(`update public.cv_versions set started_at = now() - interval '31 minutes'`);
     await save(OWNER, cv, 3, 'text 4');
-    expect((await versions(cv)).map((row) => row.content)).toEqual(['text 3', 'text 4']);
+    expect((await versions(cv)).map((row) => row.content)).toEqual(['text 1', 'text 3', 'text 4']);
   });
 
   test('people editing together share a version, and one who comes later starts another', async () => {
     await save(ADMIN, cv, 1, 'text 2');
     await save(OWNER, cv, 2, 'text 3');
-    expect(await versions(cv)).toEqual([{ number: 3, content: 'text 3', authors: [OWNER, ADMIN] }]);
+    expect((await versions(cv)).slice(1)).toEqual([{ number: 3, content: 'text 3', authors: [ADMIN, OWNER] }]);
     const other = await add(OWNER, 'Other', 'a', layout);
     await db.query(`update public.cv_versions set saved_at = now() - interval '3 minutes'`);
     await save(ADMIN, other, 1, 'b');
@@ -265,8 +265,8 @@ describe('editing', () => {
   test('a version knows the layout it was drawn with', async () => {
     await save(OWNER, layout, 1, 'layout 2');
     await save(OWNER, cv, 1, 'text 2');
-    const { rows } = await db.query('select layout_id, layout_version from public.cv_versions where document_id = $1', [cv]);
-    expect(rows).toEqual([{ layout_id: layout, layout_version: 2 }]);
+    const { rows } = await db.query('select layout_id, layout_version from public.cv_versions where document_id = $1 order by number', [cv]);
+    expect(rows).toEqual([{ layout_id: layout, layout_version: 1 }, { layout_id: layout, layout_version: 2 }]);
   });
 
   test('a late edit saves nothing and gets what it missed', async () => {
@@ -453,12 +453,6 @@ describe('deleting', () => {
     await as(ADMIN, `delete from storage.objects where bucket_id = 'cv-files'`);
     expect(await files()).toEqual([]);
   });
-});
-
-test('one document per CV on the site', async () => {
-  await as(OWNER, `update public.cv_documents set site_role = 'designer', site_version = 1, site_at = now() where id = $1`, [cv]);
-  const other = await add(OWNER, 'Other', 'x', layout);
-  await refused(() => as(OWNER, `update public.cv_documents set site_role = 'designer' where id = $1`, [other]), /unique/);
 });
 
 describe('colors', () => {

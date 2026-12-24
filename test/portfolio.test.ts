@@ -460,7 +460,11 @@ describe('approving and sending back', () => {
   const PAGE = 'src/content/games/destrua.mdx';
   const THEME = 'src/config/theme.json';
   const setReady = (user: string, paths: string[], ready: boolean) => as(user, 'select public.portfolio_set_ready($1, $2)', [paths, ready]);
-  const approve = (user: string, paths: string[], approved: boolean) => as(user, 'select public.portfolio_approve($1, $2)', [paths, approved]);
+  /** As someone who has just read them all. */
+  const approve = async (user: string, paths: string[], approved: boolean) => {
+    const { rows } = await db.query<{ path: string; at: string }>('select path, updated_at::text as at from public.portfolio_changes');
+    return as(user, 'select public.portfolio_approve($1, $2, $3::timestamptz[])', [paths, approved, paths.map((path) => rows.find((row) => row.path === path)?.at ?? null)]);
+  };
   const sendBack = (user: string, paths: string[], note: string | null) => as(user, 'select public.portfolio_send_back($1, $2)', [paths, note]);
   const row = async (path = PAGE) =>
     (await db.query<Record<string, unknown>>(
