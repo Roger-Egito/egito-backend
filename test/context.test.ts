@@ -160,11 +160,12 @@ describe('an app connected to the Owner', () => {
     return as(user, 'select public.check_connected_app()', [], app);
   };
 
-  test('reaches the career context and nothing else in the Data API', async () => {
-    for (const path of ['/context_files', '/context_versions', '/context_proposals', '/rpc/context_propose', '/rpc/context_withdraw']) await request(path, true);
+  test('reaches the career context, the edits it was asked for and nothing else in the Data API', async () => {
+    const calls = ['context_propose', 'context_withdraw', 'claude_open', 'claude_file', 'claude_save', 'claude_answer', 'claude_finish'];
+    for (const path of ['/context_files', '/context_versions', '/context_proposals', ...calls.map((name) => `/rpc/${name}`)]) await request(path, true);
     const { rows } = await db.query<{ path: string }>(`
       select '/' || c.relname as path from pg_class c where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'v') and c.relname not like 'context\\_%'
-      union all select '/rpc/' || p.proname from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname not in ('context_propose', 'context_withdraw')`);
+      union all select '/rpc/' || p.proname from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname <> all ($1)`, [calls]);
     expect(rows.length).toBeGreaterThan(20);
     for (const { path } of [...rows, { path: '/' }, { path: '' }, { path: '/context_files/../profiles' }, { path: '/rpc/graphql' }]) {
       await refused(() => request(path, true), /connected_app/);

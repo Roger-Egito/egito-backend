@@ -286,7 +286,10 @@ export function commitMessage(changes: Change[], tree: Map<string, TreeFile>, ti
   return who.length ? `${summary} (${who.join(', ')})` : summary;
 }
 
-/** The names of whoever saved the changes, sorted. `names` maps a user id to the name to show. */
+/**
+ * The names of the people who saved the changes, sorted. `names` maps a user id to the name to
+ * show. What Claude saved for someone counts as theirs: Claude is never named in a commit.
+ */
 export function authorsOf(changes: Change[], names: Map<string, string>): string[] {
   return [...new Set(changes.map((change) => change.updatedBy).filter((id) => id !== null))]
     .map((id) => names.get(id))

@@ -156,9 +156,17 @@ changes, in the panel or by asking Claude, and nothing changes until the Owner a
 the panel. Moderators and editors can't see them.
 
 Claude reaches them through the `career` function. A connected app signs in as the person who
-added it, and the database holds it to these files: no other table, function, stored file or
-channel of the project, and no approving, even for the Owner
-(`check_connected_app` in the migration).
+added it, and the database holds it to these files and to the requests below: no other table,
+function, stored file or channel of the project, and no approving, even for the Owner
+(`check_connected_app` in `*_claude.sql`).
+
+It also edits CVs and game pages, but only the one text that person asked about with "Edit with
+Claude" in the panel, and only while that request is open (`claude_requests`). Files sent along
+are in the request too, and only that person's Claude can read them. Each edit is
+saved like anyone's, marked as made through Claude, and waits under Editing on the Changes page.
+Marking it ready, approving and publishing stay with people. The function checks each edit
+before it saves (`supabase/functions/career/edits.ts`), and reads the words to avoid with the
+project's secret key, so Claude only hears about the ones in its own text.
 
 1. Push the migration, then deploy the function:
 

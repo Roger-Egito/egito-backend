@@ -1,11 +1,17 @@
 /**
- * The career context in the database, through the Data API as the person who connected Claude.
- * Row Level Security and the context functions decide what comes back and what's allowed.
+ * The career context and the edits someone asked for, in the database, through the Data API as
+ * the person who connected Claude. Row Level Security and the database's functions decide what
+ * comes back and what's allowed.
+ *
+ * `admin` skips all of that, so it only reads the words to avoid. A connected app can't read
+ * those lists, and Claude only hears about the words that are in its own text.
  */
 import type { SupabaseClient } from '@supabase/supabase-js';
+import type { Company } from '../portfolio/words.ts';
+import type { OpenRequest, SentFile } from './requests.ts';
 import type { ContextFile, Proposal, Store } from './server.ts';
 
-export function databaseStore(asUser: SupabaseClient): Store {
+export function databaseStore(asUser: SupabaseClient, admin: SupabaseClient): Store {
   /** The database's own message is written for whoever reads it, so it goes back as it is. */
   const rows = <T>({ data, error }: { data: unknown; error: { message: string } | null }): T => {
     if (error) throw new Error(error.message);
@@ -30,6 +36,28 @@ export function databaseStore(asUser: SupabaseClient): Store {
     },
     async withdraw(id) {
       rows(await asUser.rpc('context_withdraw', { proposal: id }));
+    },
+    async open(request) {
+      return rows<OpenRequest>(await asUser.rpc('claude_open', { request }));
+    },
+    async file(request, place) {
+      return rows<SentFile>(await asUser.rpc('claude_file', { request, place }));
+    },
+    async save(request, { version, body, updates }) {
+      return rows<boolean>(await asUser.rpc('claude_save', { request, version, body, updates }));
+    },
+    async answer(request, comment, body) {
+      rows(await asUser.rpc('claude_answer', { request, comment, body }));
+    },
+    async finish(request, summary) {
+      rows(await asUser.rpc('claude_finish', { request, summary }));
+    },
+    async wordLists() {
+      const [names, companies] = await Promise.all([
+        admin.from('cv_rules').select('words').eq('kind', 'never').single(),
+        admin.from('portfolio_companies').select('name, aliases, words').order('created_at'),
+      ]);
+      return { never: rows<{ words: string[] }>(names).words, companies: rows<Company[]>(companies) };
     },
   };
 }

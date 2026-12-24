@@ -5,7 +5,8 @@
 import type { PGlite } from '@electric-sql/pglite';
 import { createMcpHandler } from '@modelcontextprotocol/server';
 import { beforeAll, describe, expect, test } from 'vitest';
-import { applyEdits, type ContextFile, careerServer, INSTRUCTIONS, type Proposal, searchFiles, startPaths, type Store } from '../supabase/functions/career/server.ts';
+import { applyEdits } from '../supabase/functions/career/edits.ts';
+import { type ContextFile, careerServer, INSTRUCTIONS, type Proposal, searchFiles, startPaths, type Store } from '../supabase/functions/career/server.ts';
 import { freshDb } from './db.ts';
 
 const OWNER = '00000000-0000-0000-0000-00000000000a';
@@ -37,8 +38,8 @@ async function as<T>(user: string, sql: string, params: unknown[] = [], app = tr
   }
 }
 
-/** What store.ts asks the Data API for, as SQL. */
-const store = (user: string): Store => ({
+/** What store.ts asks the Data API for, as SQL. The requests from the panel have a test of their own (claude.test.ts). */
+const store = (user: string): Pick<Store, 'paths' | 'files' | 'waiting' | 'proposals' | 'propose' | 'withdraw'> => ({
   paths: async () => (await as<{ path: string }>(user, 'select path from public.context_files order by path')).map((row) => row.path),
   files: (paths) => as<ContextFile>(user, 'select path, content, version from public.context_files where $1::text[] is null or path = any($1) order by path', [paths ?? null]),
   waiting: (paths) => as<Proposal>(user, `select * from public.context_proposals where status = 'pending' and path = any($1)`, [paths]),
@@ -49,7 +50,7 @@ const store = (user: string): Store => ({
 
 /** One MCP request, as Claude sends it. */
 async function mcp(user: string, method: string, params: object) {
-  const response = await createMcpHandler(() => careerServer(store(user))).fetch(
+  const response = await createMcpHandler(() => careerServer(store(user) as Store)).fetch(
     new Request('https://project.supabase.co/functions/v1/career', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
@@ -91,7 +92,7 @@ describe('what Claude knows before anyone asks', () => {
   test('every tool says whether it only reads', async () => {
     const { tools } = await mcp(ADMIN, 'tools/list', {});
     const reads = Object.fromEntries(tools.map((tool: { name: string; annotations: { readOnlyHint: boolean } }) => [tool.name, tool.annotations.readOnlyHint]));
-    expect(reads).toEqual({ start: true, read_files: true, search: true, list_proposals: true, propose_edit: false, propose_file: false, withdraw_proposal: false });
+    expect(reads).toEqual({ answer_comment: false, finish_request: false, open_request: false, open_attachment: true, save_edit: false, start: true, read_files: true, search: true, list_proposals: true, propose_edit: false, propose_file: false, withdraw_proposal: false });
   });
 });
 
@@ -148,7 +149,7 @@ describe('proposing', () => {
   test("an edit that doesn't match one place proposes nothing", async () => {
     const edits = [{ old_text: 'Made', new_text: 'Built' }];
     expect(await call(ADMIN, 'propose_edit', { path: 'projects/game.md', version: 2, edits, why: 'Because' })).toMatchObject({ failed: true, text: expect.stringContaining('2 times') });
-    expect(() => applyEdits('a b', [{ old_text: 'c', new_text: 'd' }])).toThrow(/isn't in the file/);
+    expect(() => applyEdits('a b', [{ old_text: 'c', new_text: 'd' }])).toThrow(/isn't in the text/);
     expect(applyEdits('a b', [{ old_text: 'a', new_text: '$& c' }, { old_text: 'c', new_text: 'd' }])).toBe('$& d b');
   });
 
