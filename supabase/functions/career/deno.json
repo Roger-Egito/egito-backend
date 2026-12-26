@@ -1,5 +1,6 @@
 {
   "imports": {
+    "@mdx-js/mdx": "npm:@mdx-js/mdx@3.1.1",
     "@modelcontextprotocol/server": "npm:@modelcontextprotocol/server@2.6.0",
     "@supabase/middleware": "npm:@supabase/middleware@1.0.0",
     "@supabase/server": "npm:@supabase/server@1.10.0",

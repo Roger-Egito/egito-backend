@@ -25,6 +25,7 @@ const FILES: [string, string][] = [
   [PATH, PAGE],
   [`${GAMES}/snake.webp`, 'cover'],
   [`${GAMES}/snake/a.webp`, 'picture'],
+  [`${GAMES}/snake/b.webp`, 'another picture'],
   [`${GAMES}/pong.mdx`, '---\ntitle: "Pong: Again"\nimg: ./pong.webp\ntags: [unity,\n  solo]\nstartDate: 2020\n---\n\nHit the ball.\n'],
   [`${GAMES}/pong.webp`, 'cover'],
   [`${GAMES}/order.json`, '[\n  "pong",\n  "snake"\n]\n'],
@@ -270,9 +271,9 @@ describe('what it can reach', () => {
     expect(await answerOf('open_attachment', { request: id, number: 1 })).toEqual({ type: 'image', data: 'AAAA', mimeType: 'image/webp' });
     expect(await call('open_attachment', { request: id, number: 2 })).toMatch(/shared\/win\.mp4 is a clip/);
 
-    // It's known to exist, unlike a path Claude came up with.
-    expect(await save(id, 'Grow long.', 'Grow long.\n\n<Media image="snake/b.webp" alt="A long snake" />')).not.toMatch(/exists/);
-    expect(await save(id, 'Eat the apples.', 'Eat the apples.\n\n<Media image="snake/c.webp" alt="An apple" />')).toMatch(/whether snake\/c\.webp exists/);
+    // It has to be in the media, unlike a path Claude came up with.
+    expect(await save(id, 'Grow long.', 'Grow long.\n\n<Media image="snake/b.webp" alt="A long snake" />')).toContain("passes the site's checks");
+    await expect(save(id, 'Eat the apples.', 'Eat the apples.\n\n<Media image="snake/c.webp" alt="An apple" />')).rejects.toThrow(/no file at snake\/c\.webp/);
   });
 
   test('includes the files sent along, one at a time, and nobody else reads them', async () => {
@@ -287,7 +288,7 @@ describe('what it can reach', () => {
     await expect(call('open_attachment', { request: id, number: 3 })).rejects.toThrow(/no file 3/);
     await expect(call('open_attachment', { request: id, number: 1 }, OWNER)).rejects.toThrow(/doesn't exist for this account/);
     await expect(as(OWNER, 'select files from public.claude_requests')).rejects.toThrow(/permission denied/);
-    await expect(send(Array(6).fill(files[0]))).rejects.toThrow(/check constraint/);
+    await expect(send(Array(21).fill(files[0]))).rejects.toThrow(/check constraint/);
     expect(await call('open_request', { request: await askCv() })).not.toContain('open_attachment');
   });
 
@@ -447,7 +448,6 @@ describe('the checks', () => {
     const [before, after] = ['#project([Star Studio])\nA game.\n#project([Other])\nA clone.', '#project([Star Studio])\nA clone.\n#project([Other])\nA clone.'];
     expect(checkEdit('cv', before, after, LISTS)).toEqual({ stop: [], look: [expect.stringContaining('The rules for Star Studio leave "clone" out')] });
     expect(checkEdit('cv', before, before.replace('A clone', 'My clone'), LISTS).look).toEqual([]);
-    expect(checkEdit('post', PAGE, PAGE.replace('a.webp', 'b.webp'), LISTS)).toEqual({ stop: [], look: [expect.stringContaining('snake/b.webp')] });
   });
 
   test('know a page and a CV that are fine', () => {

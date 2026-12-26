@@ -4,6 +4,7 @@
  */
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { Draft } from '../supabase/functions/career/draft.ts';
+import type { Schema } from '../supabase/functions/career/site.ts';
 import type { WordLists } from '../supabase/functions/portfolio/words.ts';
 
 type Run = (sql: string, params: unknown[]) => Promise<{ r: unknown }[]>;
@@ -18,7 +19,8 @@ export const userClient = (run: Run, before?: (name: string) => Promise<unknown>
         const [row] = await run(`select public.${name}(${given.map(([key], index) => `${key} => $${index + 1}`).join(', ')}) as r`, given.map(([, value]) => value));
         return { data: row!.r, error: null };
       } catch (problem) {
-        return { data: null, error: { message: (problem as Error).message } };
+        const { message, code, detail } = problem as Error & { code?: string; detail?: string };
+        return { data: null, error: { message, code, details: detail } };
       }
     },
   }) as unknown as SupabaseClient;
@@ -38,8 +40,12 @@ export const adminClient = (lists: WordLists, objects: Map<string, unknown>) =>
           if (!objects.has(`${bucket}/${from}`)) return { data: null, error: { message: `${from} isn't there` } };
           return this.upload(to, objects.get(`${bucket}/${from}`));
         },
-        async upload(to: string, content: unknown) {
-          if (objects.has(`${bucket}/${to}`)) return { data: null, error: { message: 'The resource already exists' } };
+        async download(from: string) {
+          const content = objects.get(`${bucket}/${from}`);
+          return content === undefined ? { data: null, error: { message: `${from} isn't there` } } : { data: new Blob([content as Uint8Array<ArrayBuffer>]), error: null };
+        },
+        async upload(to: string, content: unknown, { upsert = false } = {}) {
+          if (!upsert && objects.has(`${bucket}/${to}`)) return { data: null, error: { message: 'The resource already exists' } };
           objects.set(`${bucket}/${to}`, content);
           return { data: {}, error: null };
         },
@@ -51,9 +57,9 @@ export const adminClient = (lists: WordLists, objects: Map<string, unknown>) =>
     },
   }) as unknown as SupabaseClient;
 
-/** A draft branch from its files' texts, by path. */
-export function draftOf(files: Map<string, string>): Draft & { sha(path: string): string } {
+/** A draft branch from its files' texts, by path, and what its last build said about the site. */
+export function draftOf(files: Map<string, string>, schema: Schema | null = null): Draft & { sha(path: string): string } {
   const sha = (path: string) => [...`${path}\n${files.get(path)}`].reduce((all, letter) => (Math.imul(all, 31) + letter.charCodeAt(0)) >>> 0, 7).toString(16).padStart(40, '0');
   const text = async (of: string) => files.get([...files.keys()].find((path) => sha(path) === of)!)!;
-  return { sha, text, files: async () => new Map([...files.keys()].map((path) => [path, sha(path)])), bytes: async (of) => new TextEncoder().encode(await text(of)) };
+  return { sha, text, files: async () => new Map([...files.keys()].map((path) => [path, sha(path)])), bytes: async (of) => new TextEncoder().encode(await text(of)), schema: async () => schema };
 }

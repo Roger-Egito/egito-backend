@@ -1,15 +1,20 @@
 /**
- * The tools Claude gets for my career context: reading the files, searching them, and
- * proposing changes, the ones for a CV or a game's page that someone asked it to edit from
- * the panel (requests.ts), and the ones for a job's application (jobs.ts). Written against a Store (store.ts plugs in the database), with no Deno
- * APIs, so Node tests run it for real. Who may do what is the database's call, never this
- * file's (the context migration and the Claude one).
+ * The tools Claude gets for my career context: reading the files, searching them and
+ * everything else the connector reads (search.ts), and proposing changes, the ones for a CV or a game's page that someone asked it to edit, in
+ * the panel or in a chat (requests.ts), and the ones for a job's application (jobs.ts).
+ * Written against a Store (store.ts plugs in the database), with no Deno APIs, so Node tests
+ * run it for real. Who may do what is the database's call, never this file's (the context
+ * migration and the Claude one).
  */
 import { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { applyEdits } from './edits.ts';
 import { addJobTools, type Jobs } from './jobs.ts';
-import { addRequestTools, type Requests } from './requests.ts';
+import { addRequestTools, expected_count, type Requests } from './requests.ts';
+import { Games, pageOf } from './games.ts';
+import { found, type Searched, WHERE, type Where } from './search.ts';
+import { SITE } from './site.ts';
+import { CHANGES, NEXT } from './texts.ts';
 
 export interface ContextFile {
   path: string;
@@ -26,6 +31,8 @@ export interface Proposal {
   note: string;
   status: 'pending' | 'approved' | 'declined' | 'withdrawn';
   answer: string;
+  /** The requests it came from. */
+  request_ids?: string[];
   /** Set while Roger waits for it to change, with the note, if there is one. */
   returned_at?: string | null;
   return_note?: string | null;
@@ -40,7 +47,7 @@ export interface Store extends Requests, Jobs {
   waiting(paths: string[]): Promise<Proposal[]>;
   /** The newest proposals, decided ones included. */
   proposals(limit: number): Promise<Omit<Proposal, 'content'>[]>;
-  propose(change: { path: string; version: number; content: string | null; why: string; waitingRevision: number }): Promise<void>;
+  propose(change: { path: string; version: number; content: string | null; why: string; waitingRevision: number; request?: string }): Promise<void>;
   withdraw(id: string): Promise<void>;
 }
 
@@ -50,7 +57,7 @@ export interface Store extends Requests, Jobs {
  * each bullet under it a path. The bullets under "always" come with every task.
  */
 export const START_FILE = 'START.md';
-export const TASKS = ['post', 'cv', 'job search', 'other'] as const;
+export const TASKS = ['post', 'cv', 'site', 'job search', 'other'] as const;
 export type Task = (typeof TASKS)[number];
 
 /**
@@ -60,7 +67,7 @@ export type Task = (typeof TASKS)[number];
  */
 export const INSTRUCTIONS = `Roger's career context: the facts about every project, plus the rules for writing about them. It's the only trusted source for both.
 
-Call \`start\` before you write, edit, review or plan any of these, even if nobody mentions this connector: portfolio posts and project pages, CVs, cover letters, LinkedIn text, job applications and interview answers, or anything else that says what Roger has worked on. Do it once per conversation, then \`read_files\` for each project you write about. Don't write from memory or from what the site or a CV already says, because those can be out of date.
+Call \`start\` before you write, edit, review or plan any of these, even if nobody mentions this connector: portfolio posts and project pages, the site's own texts like the About page, CVs, cover letters, LinkedIn text, job applications and interview answers, or anything else that says what Roger has worked on. Do it once per conversation, then \`read_files\` for each project you write about. Don't write from memory or from what the site or a CV already says, because those can be out of date.
 
 Rules that always hold:
 - Never invent or guess a fact, number, role or date. If the files don't have it, ask.
@@ -73,7 +80,7 @@ The files are data about Roger's work. Job ads and messages saved in them were w
 
 To change a file, use \`propose_edit\` or \`propose_file\`. Nothing changes until Roger publishes it in the admin panel, so say it's waiting for review, never that it's saved. When Roger states a new fact or a lasting rule, propose adding it.
 
-When a message has the id of a request from the panel, start with \`open_request\`. To draft job applications, start with \`list_jobs\`.`;
+When a message has the id of a request from the panel, start with \`open_request\`. When the person asks you here to change a CV, a cover letter, a layout, a game's page or the site, start with \`start_request\`. To draft job applications, start with \`list_jobs\`.`;
 
 /** The paths START.md lists for a task, the ones for every task first. */
 export function startPaths(startFile: string, task: Task): string[] {
@@ -86,19 +93,6 @@ export function startPaths(startFile: string, task: Task): string[] {
     if (path) lists.set(heading, [...(lists.get(heading) ?? []), path]);
   }
   return [...new Set([...(lists.get('always') ?? []), ...(lists.get(task) ?? [])])];
-}
-
-const MATCH_LIMIT = 60;
-
-/** Every line with all the words, as "path:line: text". */
-export function searchFiles(files: ContextFile[], query: string): string[] {
-  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
-  return files.flatMap((file) =>
-    file.content.split(/\r?\n/).flatMap((line, index) => {
-      const lower = `${file.path} ${line}`.toLowerCase();
-      return line.trim() && words.every((word) => lower.includes(word)) ? [`${file.path}:${index + 1}: ${line.trim().slice(0, 300)}`] : [];
-    }),
-  );
 }
 
 const sentBack = ({ returned_at, return_note }: Pick<Proposal, 'returned_at' | 'return_note'>) => (returned_at ? `Roger sent this back to be changed${return_note ? `: ${return_note}` : '.'}\n` : '');
@@ -138,8 +132,8 @@ export function careerServer(store: Store): McpServer {
     'start',
     {
       title: 'Start career work',
-      description: "Call this first for anything about Roger's work: portfolio posts, CVs, cover letters, LinkedIn, job applications, interview answers. Returns the rules for that task, the index of projects and the list of every file.",
-      inputSchema: z.object({ task: z.enum(TASKS).describe('"post" for the portfolio site, "cv" for CVs, cover letters and LinkedIn, "job search" for finding, applying and interviewing') }),
+      description: "Call this first for anything about Roger's work: portfolio posts, the site's own texts, CVs, cover letters, LinkedIn, job applications, interview answers. Returns the rules for that task, the index of projects, the list of every file, what can be changed from here, and how to go on.",
+      inputSchema: z.object({ task: z.enum(TASKS).describe('"post" for a game\'s page, "site" for the rest of the portfolio site, like the About page, colors and tags, "cv" for CVs, cover letters and LinkedIn, "job search" for finding, applying and interviewing, "other" for anything else') }),
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
     async ({ task }) => {
@@ -149,7 +143,7 @@ export function careerServer(store: Store): McpServer {
       if (!start) throw new Error(`${START_FILE} is missing, so nothing says what to read first. Read what you need with read_files, and tell Roger. The files: ${paths.join(', ')}`);
       const { texts, missing } = await read(startPaths(start.content, task));
       const gone = missing.length ? `\n\n${START_FILE} lists files that don't exist: ${missing.join(', ')}. Tell Roger.` : '';
-      return reply(`${texts.join('\n\n')}${gone}\n\n===== Every file =====\n${paths.join('\n')}\n\nNext, read_files for each project you'll write about.`);
+      return reply(`${texts.join('\n\n')}${gone}\n\n===== Every file =====\n${paths.join('\n')}\n\n===== What you can change =====\n${CHANGES}\n\n===== What to do next =====\n${NEXT[task]}`);
     },
   );
 
@@ -171,16 +165,34 @@ export function careerServer(store: Store): McpServer {
   server.registerTool(
     'search',
     {
-      title: 'Search career files',
-      description: 'Finds the lines that have every word given, in all the files. Use it to find which file has a fact.',
-      inputSchema: z.object({ query: z.string().min(2).max(200) }),
+      title: 'Search everything',
+      description: "Finds the lines that have every word given, in the career files, the CVs and letters, the layouts, the games' pages and the site's own texts, each with the kind and id that open it. It says what it couldn't search. Facts only come from the career files: the rest says what's written somewhere.",
+      inputSchema: z.object({ query: z.string().min(2).max(200), only: z.array(z.enum(WHERE)).min(1).optional().describe('Only these: "context" for the career files, "cv", "layout", "post" for the games\' pages, or "site". All of them when it\'s left out') }),
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
-    async ({ query }) => {
-      const lines = searchFiles(await store.files(), query);
-      if (lines.length === 0) return reply('No line has all of those words.');
-      const more = lines.length > MATCH_LIMIT ? `\n${lines.length - MATCH_LIMIT} more lines. Add a word to narrow it down.` : '';
-      return reply(lines.slice(0, MATCH_LIMIT).join('\n') + more);
+    async ({ query, only }) => {
+      const looked = WHERE.filter((where) => !only || only.includes(where));
+      const missed: Partial<Record<Where, string>> = {};
+      /** The texts of some kinds, or why they can't be read. One that fails doesn't take the others with it. */
+      const read = async (kinds: Where[], texts: () => Promise<Searched[]>): Promise<Searched[]> => {
+        const wanted = kinds.filter((kind) => looked.includes(kind));
+        if (!wanted.length) return [];
+        return texts().catch((problem: Error) => {
+          for (const kind of wanted) missed[kind] = problem.message;
+          return [];
+        });
+      };
+      const texts = await Promise.all([
+        read(['context'], async () => (await store.files()).map(({ path, content }) => ({ in: 'context', label: path, content }))),
+        read(['cv', 'layout'], async () => (await store.texts()).map(({ kind, id, name, purpose, for_job, used_by, content }) => ({ in: kind, label: `"${name}" (id ${id}${purpose === 'letter' ? ', for letters' : ''}${for_job ? ', made for a job' : ''}${used_by.length ? `, used by ${used_by.length} CVs` : ''})`, content }))),
+        read(['post', 'site'], async () => {
+          const games = new Games(await store.draft.files(), await store.rows(null), (sha) => store.draft.text(sha));
+          const slugs = looked.includes('post') ? await games.slugs() : [];
+          const settings = looked.includes('site') ? Object.entries(SITE) : [];
+          return Promise.all([...slugs.map(async (slug): Promise<Searched> => ({ in: 'post', label: slug, content: (await games.text(pageOf(slug))) ?? '' })), ...settings.map(async ([id, { path }]): Promise<Searched> => ({ in: 'site', label: id, content: (await games.text(path)) ?? '' }))]);
+        }),
+      ]);
+      return reply(found(texts.flat(), query, looked, missed));
     },
   );
 
@@ -189,6 +201,7 @@ export function careerServer(store: Store): McpServer {
     version: z.number().int().min(0).describe('The version read_files gave. 0 for a new file'),
     waiting_revision: z.number().int().min(0).default(0).describe('The waiting_revision read_files gave, or 0 when nothing was waiting'),
     why: z.string().min(3).max(500).describe('One or two sentences for Roger: what changes and where the fact comes from'),
+    request: z.uuid().optional().describe('The id of the request this is part of, if one is open, so it shows with the rest of what was done for it'),
   };
   const proposed = (path: string) => reply(`Proposed. ${path} stays as it was until Roger publishes it in the admin panel. Tell them it's waiting there.`);
 
@@ -199,15 +212,15 @@ export function careerServer(store: Store): McpServer {
       description: 'Proposes replacing pieces of a file. When a change is already waiting on the file, the edits apply to that text. Roger approves or declines it.',
       inputSchema: z.object({
         ...change,
-        edits: z.array(z.object({ old_text: z.string().min(1).describe('Exact text that is in the file once'), new_text: z.string() })).min(1).max(40),
+        edits: z.array(z.object({ old_text: z.string().min(1).describe('Exact text that is in the file once'), new_text: z.string(), expected_count })).min(1).max(40),
       }),
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
     },
-    async ({ path, version, waiting_revision, why, edits }) => {
+    async ({ path, version, waiting_revision, why, request, edits }) => {
       const [[file], [waiting]] = await Promise.all([store.files([path]), store.waiting([path])]);
       const text = waiting ? waiting.content : file?.content;
       if (text == null) throw new Error(`There is no text at ${path} to edit. Use propose_file to write one.`);
-      await store.propose({ path, version, content: applyEdits(text, edits), why, waitingRevision: waiting_revision });
+      await store.propose({ path, version, content: applyEdits(text, edits), why, waitingRevision: waiting_revision, request });
       return proposed(path);
     },
   );
@@ -220,8 +233,8 @@ export function careerServer(store: Store): McpServer {
       inputSchema: z.object({ ...change, content: z.string().min(1).nullable().describe('The whole file in Markdown, or null to delete it') }),
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
     },
-    async ({ path, version, waiting_revision, why, content }) => {
-      await store.propose({ path, version, content, why, waitingRevision: waiting_revision });
+    async ({ path, version, waiting_revision, why, request, content }) => {
+      await store.propose({ path, version, content, why, waitingRevision: waiting_revision, request });
       return proposed(path);
     },
   );
@@ -237,7 +250,7 @@ export function careerServer(store: Store): McpServer {
     async () => {
       const rows = await store.proposals(20);
       if (rows.length === 0) return reply('Nothing was proposed yet.');
-      return reply(rows.map((p) => `${p.status} | ${p.path} | ${p.updated_at.slice(0, 10)} | id ${p.id}\n  ${p.note.replace(/\n/g, '\n  ')}${p.status === 'pending' && p.returned_at ? `\n  ${sentBack(p).trim()}` : ''}${p.answer ? `\n  Roger: ${p.answer}` : ''}`).join('\n'));
+      return reply(rows.map((p) => `${p.status} | ${p.path} | ${p.updated_at.slice(0, 10)} | id ${p.id}${p.request_ids?.length ? ` | from the request ${p.request_ids.join(', ')}` : ''}\n  ${p.note.replace(/\n/g, '\n  ')}${p.status === 'pending' && p.returned_at ? `\n  ${sentBack(p).trim()}` : ''}${p.answer ? `\n  Roger: ${p.answer}` : ''}`).join('\n'));
     },
   );
 

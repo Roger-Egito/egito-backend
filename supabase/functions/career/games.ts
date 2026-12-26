@@ -19,7 +19,7 @@ export const pictureAt = (path: string) => `${GAMES}/${path.replace(/^(src\/cont
 export const imgOf = (picture: string) => `./${picture.slice(GAMES.length + 1)}`;
 const clipOf = (slug: string) => `${GAMES}/${slug}.mp4`;
 /** The folder of pictures any game can use, which isn't a game. */
-const SHARED = 'shared';
+export const SHARED = 'shared';
 
 /** A saved change to one of the files, as portfolio_changes has it. */
 export interface Row {
@@ -98,6 +98,24 @@ export class Games {
     const others = (await this.slugs()).filter((other) => other !== slug);
     const used = await Promise.all(others.map(uses));
     return others.filter((_, index) => used[index]);
+  }
+
+  /**
+   * The games that need a picture or a clip, by the same rule as the panel's Media page: the pages as they're
+   * saved, another game's page on the draft until its change is published, and the clip that plays over a
+   * game's cover, which only has its name.
+   */
+  async usersOfFile(path: string): Promise<string[]> {
+    const item = path.slice(GAMES.length + 1);
+    const names = new RegExp(`(?<![a-z0-9_-]|[a-z0-9_-]/)${item.replaceAll('.', '\\.')}`);
+    const slugs = [...new Set([...this.draft.keys(), ...this.rows.keys()])].flatMap((page) => /^src\/content\/games\/([a-z0-9-]+)\.mdx$/.exec(page)?.[1] ?? []);
+    const uses = async (slug: string) => {
+      if (this.exists(pageOf(slug)) && (path === clipOf(slug) || names.test((await this.text(pageOf(slug))) ?? ''))) return true;
+      const sha = this.draft.get(pageOf(slug));
+      return sha !== undefined && this.rows.has(pageOf(slug)) && !item.startsWith(`${slug}/`) && !item.startsWith(`${slug}.`) && names.test(await this.read(sha));
+    };
+    const used = await Promise.all(slugs.map(uses));
+    return slugs.filter((_, index) => used[index]).sort();
   }
 
   copy(from: string, to: string): Copy {
@@ -191,8 +209,14 @@ export function withField(page: string, field: string, value: Value): string {
   return open + (old.test(fields) ? fields.replace(old, () => line) : fields + line) + rest;
 }
 
+/** Everything a field of a page has after its name, over all of its lines. Empty when it isn't there. */
+export function fieldText(page: string, field: string): string {
+  const fields = /^---\n([\s\S]*?\n)---\n/.exec(page)?.[1] ?? '';
+  return new RegExp(`^${field}:(.*\\n(?:[ \\t\\]}-].*\\n|\\n(?=[ \\t]))*)`, 'm').exec(fields)?.[1] ?? '';
+}
+
 /** What a field of a page says, when it's a text on one line. */
-function fieldOf(page: string, field: string): string {
+export function fieldOf(page: string, field: string): string {
   const value = new RegExp(`^${field}:[ \\t]*(.*?)[ \\t]*$`, 'm').exec(/^---\n([\s\S]*?\n)---\n/.exec(page)?.[1] ?? '')?.[1] ?? '';
   try {
     return value.startsWith('"') ? (JSON.parse(value) as string) : value;

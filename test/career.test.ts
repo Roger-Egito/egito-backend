@@ -6,7 +6,8 @@ import type { PGlite } from '@electric-sql/pglite';
 import { createMcpHandler } from '@modelcontextprotocol/server';
 import { beforeAll, describe, expect, test } from 'vitest';
 import { applyEdits } from '../supabase/functions/career/edits.ts';
-import { type ContextFile, careerServer, INSTRUCTIONS, type Proposal, searchFiles, startPaths, type Store } from '../supabase/functions/career/server.ts';
+import { type ContextFile, careerServer, INSTRUCTIONS, type Proposal, startPaths, type Store, TASKS } from '../supabase/functions/career/server.ts';
+import { searchTexts } from '../supabase/functions/career/search.ts';
 import { freshDb } from './db.ts';
 
 const OWNER = '00000000-0000-0000-0000-00000000000a';
@@ -92,7 +93,7 @@ describe('what Claude knows before anyone asks', () => {
   test('every tool says whether it only reads', async () => {
     const { tools } = await mcp(ADMIN, 'tools/list', {});
     const reads = Object.fromEntries(tools.map((tool: { name: string; annotations: { readOnlyHint: boolean } }) => [tool.name, tool.annotations.readOnlyHint]));
-    expect(reads).toEqual({ list_items: true, read_item: true, create_item: false, duplicate_item: false, rename_item: false, edit_details: false, delete_item: false, answer_comment: false, finish_request: false, open_request: false, open_attachment: true, save_edit: false, start: true, read_files: true, search: true, list_proposals: true, propose_edit: false, propose_file: false, withdraw_proposal: false, list_jobs: true, open_job: false, save_fit: false, past_answers: true, save_answers: false });
+    expect(reads).toEqual({ list_items: true, read_item: true, create_item: false, duplicate_item: false, rename_item: false, edit_details: false, delete_item: false, answer_comment: false, finish_request: false, start_request: false, open_request: false, open_attachment: true, save_edit: false, start: true, read_files: true, search: true, list_proposals: true, propose_edit: false, propose_file: false, withdraw_proposal: false, list_jobs: true, open_job: false, save_fit: false, past_answers: true, save_answers: false, set_header_background: false, put_cv_on_site: false, find_jobs: true, add_job: false, change_job_status: false });
   });
 });
 
@@ -103,6 +104,29 @@ describe('reading', () => {
     expect(text).toContain('Keep it short.');
     expect(text).not.toContain('Made in 2024');
     expect(text).toMatch(/Every file =====\nRules\.md\nSTART\.md\nprojects\/game\.md\nsite\/POSTS\.md/);
+  });
+
+  test('start says what can be changed and how to go on, by task', async () => {
+    const next = async (task: string) => (await call(ADMIN, 'start', { task })).text.split('===== What to do next =====\n')[1]!;
+    for (const task of ['post', 'cv']) expect(await next(task)).toMatch(/`read_files`[^]*`open_request`[^]*`start_request`[^]*`list_items`[^]*`save_edit`[^]*`finish_request`/);
+    expect(await next('job search')).toMatch(/`list_jobs`, then `open_job`/);
+    expect(await next('site')).toMatch(/the kind "site"[^]*the kind "media"[^]*only once a person publishes it/);
+    expect(await next('other')).toContain('call `start` again');
+    // Every tool it names is there.
+    const { tools } = await mcp(ADMIN, 'tools/list', {});
+    const names = [...tools.map((tool: { name: string }) => tool.name)];
+    for (const task of TASKS) {
+      const { text } = await call(ADMIN, 'start', { task });
+      expect(text).toContain("You can't approve or publish anything. People do that on the panel's Changes page");
+      for (const [, name] of text.split('===== What you can change =====')[1]!.matchAll(/`(\w+)`/g)) expect(names).toContain(name);
+    }
+  });
+
+  test("start works for a task START.md doesn't have yet", async () => {
+    const { failed, text } = await call(ADMIN, 'start', { task: 'site' });
+    expect(failed).toBe(false);
+    expect(text).toContain('Be honest.');
+    expect(startPaths(`${START}\n## Site\n\n- site/POSTS.md\n`, 'site')).toEqual(['Rules.md', 'site/POSTS.md']);
   });
 
   test("start says when START.md lists a file that isn't there", async () => {
@@ -119,14 +143,14 @@ describe('reading', () => {
     const { text } = await call(ADMIN, 'read_files', { paths: ['projects/game.md', 'nope.md'] });
     expect(text).toContain('Made with Unity.');
     expect(text).toContain('No such file: nope.md');
-    expect((await call(ADMIN, 'search', { query: 'unity made' })).text).toBe('projects/game.md:2: Made with Unity.');
-    expect(searchFiles([{ path: 'a.md', content: 'x', version: 1 }], 'a.md x')).toEqual(['a.md:1: x']);
+    expect((await call(ADMIN, 'search', { query: 'unity made', only: ['context'] })).text).toMatch(/^===== Career context, opened with read_files =====\nprojects\/game\.md:2: Made with Unity\.\n\nSearched: the career context\. Not searched, since you didn't ask: the CVs/);
+    expect(searchTexts([{ label: 'a.md', content: 'x' }], 'a.md x')).toEqual(['a.md:1: x']);
   });
 
   test("someone who isn't an Admin gets no file and no hint of one", async () => {
     expect((await call(EDITOR, 'start', { task: 'cv' })).text).toMatch(/no files for this account/);
     expect((await call(EDITOR, 'read_files', { paths: ['Rules.md'] })).text).toMatch(/^No such file/);
-    expect((await call(EDITOR, 'search', { query: 'honest' })).text).toMatch(/^No line/);
+    expect((await call(EDITOR, 'search', { query: 'honest', only: ['context'] })).text).toMatch(/^No line/);
     expect(await call(EDITOR, 'propose_file', { path: 'x.md', version: 0, content: 'x', why: 'Because' })).toMatchObject({ failed: true, text: expect.stringContaining('Only an Admin') });
   });
 });

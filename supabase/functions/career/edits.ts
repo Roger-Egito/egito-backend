@@ -11,22 +11,26 @@ import { wordPattern, type WordLists } from '../portfolio/words.ts';
 export interface Edit {
   old_text: string;
   new_text: string;
+  /** How many places it's in, to change all of them. One when it's left out. */
+  expected_count?: number;
 }
 
-export type Kind = 'cv' | 'layout' | 'post';
+export type Kind = 'cv' | 'layout' | 'post' | 'site';
 /** What a text is to the checks. A cover letter is a "cv" everywhere else, with a page of its own or as only text. */
 export type Form = Kind | 'letter' | 'text';
 export const formOf = ({ kind, purpose, text_only }: { kind: Kind; purpose?: string | null; text_only?: boolean }): Form => (text_only ? 'text' : kind === 'cv' && purpose === 'letter' ? 'letter' : kind);
 
 const lines = (text: string) => text.replace(/\r\n?/g, '\n');
 
-/** A text with each edit applied in order. Refuses text that isn't there exactly once. `outcome` ends the refusal. */
+/** A text with each edit applied in order. Refuses text that isn't there once, or as many times as the edit says. `outcome` ends the refusal. */
 export function applyEdits(text: string, edits: Edit[], outcome = 'Nothing was proposed.'): string {
-  return edits.reduce((now, { old_text, new_text }, index) => {
+  return edits.reduce((now, { old_text, new_text, expected_count }, index) => {
     const parts = now.split(old_text);
-    if (parts.length !== 2) {
-      const found = parts.length === 1 ? "isn't in the text" : `is in the text ${parts.length - 1} times`;
-      throw new Error(`Edit ${index + 1}: its old_text ${found}. It has to match exactly one place. ${outcome}`);
+    const count = parts.length - 1;
+    if (count !== (expected_count ?? 1)) {
+      const found = count === 0 ? "isn't in the text" : count === 1 ? 'is in the text once' : `is in the text ${count} times`;
+      const rule = expected_count === undefined ? `It has to match exactly one place${count > 1 ? `, unless expected_count says ${count} to change all of them` : ''}.` : `expected_count says ${expected_count}.`;
+      throw new Error(`Edit ${index + 1}: its old_text ${found}. ${rule} ${outcome}`);
     }
     return parts.join(new_text);
   }, text);
@@ -40,14 +44,13 @@ export function changeSets(text: string, edits: Edit[], outcome: string): { body
     const [old_text, new_text] = [lines(edit.old_text), lines(edit.new_text)];
     let next: string;
     try {
-      next = applyEdits(body, [{ old_text, new_text }], outcome);
+      next = applyEdits(body, [{ ...edit, old_text, new_text }], outcome);
     } catch (problem) {
       throw new Error((problem as Error).message.replace('Edit 1:', `Edit ${index + 1}:`));
     }
-    const from = body.indexOf(old_text);
-    const after = body.length - from - old_text.length;
-    // An edit that takes text out has no lines to put in.
-    updates.push([...(from ? [from] : []), [old_text.length, ...(new_text ? new_text.split('\n') : [])], ...(after ? [after] : [])]);
+    // An edit that takes text out has no lines to put in. What stays is what's between the places.
+    const replaced = [old_text.length, ...(new_text ? new_text.split('\n') : [])];
+    updates.push(body.split(old_text).flatMap((stays, place) => [...(place ? [replaced] : []), ...(stays ? [stays.length] : [])]));
     body = next;
   }
   return { body, updates };
@@ -70,7 +73,7 @@ const found = (text: string, words: string[]) => words.flatMap((word) => (text.m
 /** The parts of a text that are about a company: a CV's projects and jobs that name it, a letter's paragraphs and bullets, or a whole page that does. */
 function aboutCompany(kind: Form, text: string, called: string[]): string {
   const names = called.map(wordPattern);
-  const parts = kind === 'post' ? [text] : kind === 'letter' || kind === 'text' ? text.split('\n') : text.split(/^(?=#(?:project|job)\(|=+ )/m).filter((part) => /^#(project|job)\(/.test(part));
+  const parts = kind === 'post' ? [text] : kind === 'letter' || kind === 'text' || kind === 'site' ? text.split('\n') : text.split(/^(?=#(?:project|job)\(|=+ )/m).filter((part) => /^#(project|job)\(/.test(part));
   return parts.filter((part) => names.some((name) => part.search(name) >= 0)).join('\n');
 }
 
@@ -134,23 +137,20 @@ export function openBrackets(text: string): string {
 
 /**
  * What's wrong with an edit. A problem in `stop` keeps it from being saved. One in `look` is
- * worth telling the person, who can have a reason for it. `media` has the paths of pictures and
- * clips known to exist.
+ * worth telling the person, who can have a reason for it. Whether the site builds with a page or a
+ * setting is up to pages.ts and site.ts.
  */
-export function checkEdit(kind: Form, before: string, after: string, lists: WordLists, media: string[] = []): { stop: string[]; look: string[] } {
+export function checkEdit(kind: Form, before: string, after: string, lists: WordLists): { stop: string[]; look: string[] } {
   const stop: string[] = [];
   const look: string[] = [];
   for (const word of new Set(added(found(before, lists.never), found(after, lists.never)))) stop.push(`"${word}" has to stay private. Leave it out, and don't hint at it.`);
-  const dash = kind === 'post' ? /[\u2013\u2014]|(?<=\s)--(?=\s)/g : /[\u2013\u2014]|(?<!-)---?(?!-)/g;
+  const dash = kind === 'post' || kind === 'site' ? /[\u2013\u2014]|(?<=\s)--(?=\s)/g : /[\u2013\u2014]|(?<!-)---?(?!-)/g;
   if (count(after, dash) > count(before, dash)) stop.push('It adds a long dash. Rewrite the sentence without one.');
-  if (kind === 'post') stop.push(...added(tagProblems(before), tagProblems(after)), ...added(fieldProblems(before), fieldProblems(after)));
-  else if (kind !== 'text' && openBrackets(after) && !openBrackets(before)) stop.push(`A bracket doesn't pair up in the code: ${openBrackets(after)}`);
+  if (kind !== 'post' && kind !== 'site' && kind !== 'text' && openBrackets(after) && !openBrackets(before)) stop.push(`A bracket doesn't pair up in the code: ${openBrackets(after)}`);
 
   for (const { name, aliases, words } of lists.companies) {
     const [was, is] = [before, after].map((text) => found(aboutCompany(kind, text, [name, ...aliases]), words));
     for (const word of new Set(added(was!, is!))) look.push(`The rules for ${name} leave "${word}" out. Say it another way, unless the person asked for that word.`);
   }
-  const pictures = (text: string) => [...text.matchAll(/<Media\b[^>]*\s(?:image|video)="([^"]+)"/g)].map((match) => match[1]!);
-  if (kind === 'post') for (const path of new Set(added([...pictures(before), ...media], pictures(after)))) look.push(`Nothing here can tell whether ${path} exists. The editor marks it if it doesn't.`);
   return { stop, look };
 }

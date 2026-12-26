@@ -361,6 +361,85 @@ describe('who helped', () => {
   });
 });
 
+interface Waiting {
+  id: string;
+  what: string;
+  job_id: string | null;
+  revision: number;
+  data: Record<string, unknown>;
+}
+const proposed = () => as<Waiting>(ADMIN, 'select * from public.job_proposals where decided_at is null order by updated_at');
+const decide = (verb: 'approve' | 'decline', { id, revision }: Waiting, user = ADMIN, claude = false) => as(user, `select public.job_${verb}($1, $2)`, [id, revision], claude);
+const approve = async (job: string, what: string) => decide('approve', (await proposed()).find((one) => one.job_id === job && one.what === what)!);
+
+describe('what Claude asks for about the jobs', () => {
+  const JOB = { company: 'Tin Robot', title: 'Tools Programmer', url: 'https://example.com/tools', description: POST, posted_on: '2026-12-20', source: 'LinkedIn', type: 'developer' };
+  const count = async () => (await one<{ n: number }>('select count(*)::int as n from public.jobs')).n;
+
+  test('a job is only added once a person approves it', async () => {
+    expect(await call('add_job', JOB)).toMatch(/Nothing changed yet[^]*#\/changes/);
+    expect(await count()).toBe(0);
+    expect(await call('find_jobs', { words: 'tools' })).toContain('waits for a person to approve adding it');
+    await expect(decide('approve', (await proposed())[0]!, ADMIN, true)).rejects.toThrow(/in the panel/);
+    await expect(decide('approve', (await proposed())[0]!, EDITOR)).rejects.toThrow(/Only the Owner and Admins/);
+    await decide('approve', (await proposed())[0]!);
+    const job = await one<Job & { id: string; category_id: string; description: string; source: string }>('select * from public.jobs');
+    expect(job).toMatchObject({ company: 'Tin Robot', title: 'Tools Programmer', status: 'new', source: 'LinkedIn', description: POST, category_id: expect.anything() });
+    expect(await events(job.id)).toEqual(['added']);
+    expect(await proposed()).toEqual([]);
+    await expect(call('add_job', JOB)).rejects.toThrow(/in the panel already: Tools Programmer at Tin Robot/);
+    expect(await call('add_job', { ...JOB, url: 'https://example.com/again' })).toContain('has a job with that title and company already');
+  });
+
+  test('the same link again changes what waits, and an approval of the one before is refused', async () => {
+    await call('add_job', JOB);
+    const [first] = await proposed();
+    await call('add_job', { ...JOB, title: 'Senior Tools Programmer' });
+    const [now, ...others] = await proposed();
+    expect(others).toEqual([]);
+    await expect(decide('approve', first!)).rejects.toThrow(/changed this meanwhile/);
+    await decide('decline', now!);
+    expect([await count(), await proposed()]).toEqual([0, []]);
+    await expect(decide('approve', now!)).rejects.toThrow(/decided about this already/);
+  });
+
+  test('what a job cannot have is refused right away', async () => {
+    await expect(call('add_job', { ...JOB, type: 'chef' })).rejects.toThrow(/no CV type called "chef"/);
+    await expect(call('add_job', { ...JOB, url: 'javascript:alert(1)' })).rejects.toThrow();
+    await expect(call('add_job', JOB, EDITOR)).rejects.toThrow(/Only the Owner and Admins/);
+    expect(await proposed()).toEqual([]);
+  });
+
+  test('a status waits too, shows as waiting, and moves the job once approved', async () => {
+    const job = await add();
+    expect(await call('change_job_status', { job, status: 'applied', sent_on: '2026-12-01', why: 'You said you sent it' })).toMatch(/Asked to move Gameplay Programmer at Tin Robot to "applied"[^]*Nothing changed yet/);
+    expect(await jobOf(job)).toMatchObject({ status: 'new', is_applied: false });
+    expect(await call('find_jobs', { words: 'tin gameplay' })).toMatch(/status new, waits for a person to approve "applied"/);
+    expect(await call('list_jobs')).toBe('No job is waiting for you.');
+    await approve(job, 'status');
+    const sent = await jobOf(job);
+    expect(sent).toMatchObject({ status: 'waiting', is_applied: true, applied_by: ADMIN });
+    expect(sent.applied_at!.toISOString().slice(0, 10)).toBe('2026-12-01');
+    await call('change_job_status', { job, status: 'interview', note: 'On Monday' });
+    await approve(job, 'status');
+    expect(await jobOf(job)).toMatchObject({ status: 'interview', status_note: 'On Monday' });
+  });
+
+  test('a declined status leaves the job, and one that moved since is refused', async () => {
+    const job = await add();
+    await expect(call('change_job_status', { job, status: 'skipped' })).rejects.toThrow(/why it's skipped/);
+    await expect(call('change_job_status', { job, status: 'interview' })).rejects.toThrow(/wasn't sent yet/);
+    await expect(call('change_job_status', { job, status: 'new' })).rejects.toThrow(/is there already/);
+    await call('change_job_status', { job, status: 'skipped', note: 'Too far' });
+    await decide('decline', (await proposed())[0]!);
+    expect((await jobOf(job)).status).toBe('new');
+    await call('change_job_status', { job, status: 'skipped', note: 'Too far' });
+    await as(ADMIN, `select public.job_set_status($1, 'needs', 'new')`, [job]);
+    await expect(approve(job, 'status')).rejects.toThrow(/moved this job since/);
+    expect((await jobOf(job)).status).toBe('needs');
+  });
+});
+
 describe('Claude', () => {
   test('lists the jobs that get drafts by themselves, and opens one with its post marked as data', async () => {
     await add({ title: 'Far away', reach: 'ask' });
@@ -378,11 +457,14 @@ describe('Claude', () => {
     expect(await events(job)).toEqual(['added', 'asked']);
   });
 
-  test('drafts all of it, which goes to review and never to the Changes page', async () => {
+  test('drafts all of it, and how it fits and that it is ready wait for a yes', async () => {
     const job = await add();
     const request = requestIn(await call('open_job', { job }));
     await call('save_fit', { request, fit: 4, notes: 'Close.', blockers: ['asks for 5 years'], reach: 'open', type: 'developer' });
-    expect(await jobOf(job)).toMatchObject({ fit: 4, blockers: ['asks for 5 years'], reach: 'open' });
+    expect(await jobOf(job)).toMatchObject({ fit: null, blockers: [], reach: null });
+    expect(await call('open_job', { job })).toMatch(/Fit, from 1 to 5: 4\. Close\.[^]*asks for 5 years/);
+    await approve(job, 'fit');
+    expect(await jobOf(job)).toMatchObject({ fit: 4, fit_notes: 'Close.', blockers: ['asks for 5 years'], reach: 'open', category_id: expect.anything() });
     const cv = madeId(await call('duplicate_item', { request, kind: 'cv', id: main, name: 'Tin Robot CV' }));
     const letter = await call('create_item', { request, kind: 'cv', name: 'Tin Robot letter', content: 'Hi! I made #game("Snake") in 2024.\n', details: { layout: letterLayout } });
     expect(letter).toContain("It's in the panel's library and with its job");
@@ -395,8 +477,10 @@ describe('Claude', () => {
 
     const end = await call('finish_request', { request, outcome: 'done', summary: 'All drafted.' });
     expect(end).toMatch(/on the job's page[^]*made the CV "Tin Robot CV"[^]*made the cover letter[^]*made the answer to "Why us\?"/);
-    expect((await jobOf(job)).status).toBe('ready');
+    expect((await jobOf(job)).status).toBe('new');
     expect(await call('list_jobs')).toBe('No job is waiting for you.');
+    await approve(job, 'status');
+    expect((await jobOf(job)).status).toBe('ready');
     // Its request is the job's, and the Changes page doesn't have it.
     const current = async (of: string | null) => (await as<{ r: { id: string }[] }>(ADMIN, 'select public.claude_current($1) as r', [of]))[0]!.r.map(({ id }) => id);
     expect([await current(job), await current(null)]).toEqual([[request], []]);

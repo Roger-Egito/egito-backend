@@ -12,15 +12,25 @@ import type { Company } from '../portfolio/words.ts';
 import { contentTypeOf } from '../portfolio/logic.ts';
 import type { Draft } from './draft.ts';
 import type { Row } from './games.ts';
-import type { PastAnswer, SavedAnswer, WaitingJob } from './jobs.ts';
-import type { Done, Drawn, Item, OpenRequest, SentFile } from './requests.ts';
+import type { FoundJobs, PastAnswer, SavedAnswer, WaitingJob } from './jobs.ts';
+import type { Begun, DocumentText, Done, Drawn, Item, MadePdf, OpenRequest, Proposed, SentFile } from './requests.ts';
 import type { ContextFile, Proposal, Store } from './server.ts';
+import { WAITS } from './texts.ts';
+
+/** What the database says when something needs a person's yes first. Its detail is what to ask for. */
+const NEEDS_OK = 'CLAUH';
 
 export function databaseStore(asUser: SupabaseClient, admin: SupabaseClient, draft: Draft): Store {
   /** The database's own message is written for whoever reads it, so it goes back as it is. */
   const rows = <T>({ data, error }: { data: unknown; error: { message: string } | null }): T => {
     if (error) throw new Error(error.message);
     return data as T;
+  };
+  /** What a change gave, or what it needs first: that's asked of the person before Claude hears about it. */
+  const changed = async <T>(request: string, answer: { data: unknown; error: { message: string; code?: string; details?: string } | null }): Promise<T> => {
+    if (answer.error?.code !== NEEDS_OK) return rows<T>(answer);
+    rows(await asUser.rpc('claude_ask_ok', { request, ...JSON.parse(answer.error.details!) }));
+    throw new Error(`${answer.error.message} ${WAITS(request)}`);
   };
   return {
     async paths() {
@@ -34,13 +44,16 @@ export function databaseStore(asUser: SupabaseClient, admin: SupabaseClient, dra
       return rows<Proposal[]>(await asUser.from('context_proposals').select('id, path, content, revision, note, status, answer, returned_at, return_note, updated_at').eq('status', 'pending').in('path', paths));
     },
     async proposals(limit) {
-      return rows<Proposal[]>(await asUser.from('context_proposals').select('id, path, revision, note, status, answer, returned_at, return_note, updated_at').order('updated_at', { ascending: false }).limit(limit));
+      return rows<Proposal[]>(await asUser.from('context_proposals').select('id, path, revision, note, status, answer, request_ids, returned_at, return_note, updated_at').order('updated_at', { ascending: false }).limit(limit));
     },
-    async propose({ path, version, content, why, waitingRevision }) {
-      rows(await asUser.rpc('context_propose', { file: path, base: version, body: content, why, seen: waitingRevision }));
+    async propose({ path, version, content, why, waitingRevision, request }) {
+      rows(await asUser.rpc('context_propose', { file: path, base: version, body: content, why, seen: waitingRevision, request }));
     },
     async withdraw(id) {
       rows(await asUser.rpc('context_withdraw', { proposal: id }));
+    },
+    async begin(instructions) {
+      return rows<Begun>(await asUser.rpc('claude_begin', { instructions }));
     },
     async open(request) {
       return rows<OpenRequest>(await asUser.rpc('claude_open', { request }));
@@ -57,12 +70,15 @@ export function databaseStore(asUser: SupabaseClient, admin: SupabaseClient, dra
     async rows(request) {
       return rows<{ items: Row[] }>(await asUser.rpc('claude_list', { request, item_kind: 'post' })).items;
     },
+    async texts() {
+      return rows<DocumentText[]>(await asUser.rpc('claude_texts', {}));
+    },
     draft,
     async save(request, { kind, id, version, body, updates, original, originalSha, affected, left, action }) {
-      return rows<boolean>(await asUser.rpc('claude_save', { request, version, body, updates, item_kind: kind, item_id: id, original, original_sha: originalSha, affected, left_to_do: left, action }));
+      return changed<boolean>(request, await asUser.rpc('claude_save', { request, version, body, updates, item_kind: kind, item_id: id, original, original_sha: originalSha, affected, left_to_do: left, action }));
     },
     async change(request, { kind, id, action, details, affected, left }) {
-      rows(await asUser.rpc('claude_change', { request, item_kind: kind, item_id: id, action, details, affected, left_to_do: left }));
+      await changed(request, await asUser.rpc('claude_change', { request, item_kind: kind, item_id: id, action, details, affected, left_to_do: left }));
     },
     async create(request, { kind, id, name, body, details, copyOf, files, left }) {
       const bucket = admin.storage.from('cv-files');
@@ -72,14 +88,14 @@ export function databaseStore(asUser: SupabaseClient, admin: SupabaseClient, dra
           rows(await bucket.copy(from, object));
           made.push(object);
         }
-        rows(await asUser.rpc('claude_create', { request, item_kind: kind, new_id: id, name, body, details, copy_of: copyOf, files: files.map(({ path, object }) => ({ path, object })), left_to_do: left }));
+        await changed(request, await asUser.rpc('claude_create', { request, item_kind: kind, new_id: id, name, body, details, copy_of: copyOf, files: files.map(({ path, object }) => ({ path, object })), left_to_do: left }));
       } catch (problem) {
         if (made.length) await bucket.remove(made);
         throw problem;
       }
     },
     async post(request, { action, slug, title, rows: changes, versions, lists, left }) {
-      return rows<boolean>(await asUser.rpc('claude_post', { request, action, slug, title, changes, versions, lists, left_to_do: left }));
+      return changed<boolean>(request, await asUser.rpc('claude_post', { request, action, slug, title, changes, versions, lists, left_to_do: left }));
     },
     async copyMedia(copies) {
       const bucket = admin.storage.from('portfolio-media');
@@ -97,20 +113,77 @@ export function databaseStore(asUser: SupabaseClient, admin: SupabaseClient, dra
     async dropMedia(paths) {
       rows(await admin.storage.from('portfolio-media').remove(paths));
     },
+    async picture(request, place) {
+      return rows<string | null>(await asUser.rpc('claude_picture', { request, place }));
+    },
+    async addMedia(request, { item, path, bytes, left }) {
+      const bucket = admin.storage.from('portfolio-media');
+      rows(await bucket.upload(path, bytes, { contentType: contentTypeOf(path) }));
+      try {
+        await changed(request, await asUser.rpc('claude_media', { request, item, left_to_do: left }));
+      } catch (problem) {
+        await bucket.remove([path]);
+        throw problem;
+      }
+    },
+    async clip(object) {
+      const file = rows<Blob>(await admin.storage.from('claude-files').download(object));
+      return new Uint8Array(await file.arrayBuffer());
+    },
+    async deleteMedia(request, { item, sha, left }) {
+      const upload = await changed<string | null>(request, await asUser.rpc('claude_media_delete', { request, item, sha, left_to_do: left }));
+      if (upload) rows(await admin.storage.from('portfolio-media').remove([upload]));
+    },
+    async saveBackground(request, { path, sha, isNew, bytes, left }) {
+      const save = async (isReady: boolean) => changed(request, await asUser.rpc('claude_background', { request, sha, is_ready: isReady, left_to_do: left }));
+      const bucket = admin.storage.from('portfolio-media');
+      // It goes over the one that's there, so whether it may is asked first.
+      await save(false);
+      rows(await bucket.upload(path, bytes, { contentType: contentTypeOf(path), upsert: true }));
+      try {
+        await save(true);
+      } catch (problem) {
+        if (isNew) await bucket.remove([path]);
+        throw problem;
+      }
+    },
+    async view(path, version) {
+      return rows<{ type: string; content: string } | null>(await asUser.rpc('claude_view', { path, version }));
+    },
+    async askPdf(request, { cv, role, path }) {
+      return changed<string>(request, await asUser.rpc('claude_pdf_ask', { request, doc: cv, role, path }));
+    },
+    async pdf(request, id) {
+      return rows<MadePdf>(await asUser.rpc('claude_pdf', { request, pdf: id }));
+    },
+    async mediaBytes({ from, sha }) {
+      if (sha !== null) return draft.bytes(sha);
+      const file = rows<Blob>(await admin.storage.from('portfolio-media').download(from));
+      return new Uint8Array(await file.arrayBuffer());
+    },
     async drawn(request, id) {
       return rows<Drawn>(await asUser.rpc('claude_check', { request, doc: id }));
     },
     async answer(request, comment, body) {
-      rows(await asUser.rpc('claude_answer', { request, comment, body }));
+      await changed(request, await asUser.rpc('claude_answer', { request, comment, body }));
     },
     async finish(request, summary, outcome) {
-      return rows<Done[]>(await asUser.rpc('claude_finish', { request, summary, outcome }));
+      return rows<{ done: Done[]; proposed: Proposed[] }>(await asUser.rpc('claude_finish', { request, summary, outcome }));
     },
     async sources(request) {
       return rows<string[]>(await asUser.rpc('claude_sources', { request }));
     },
     async jobs() {
       return rows<WaitingJob[]>(await asUser.rpc('claude_jobs', {}));
+    },
+    async findJobs(words) {
+      return rows<FoundJobs>(await asUser.rpc('claude_job_find', { words }));
+    },
+    async addJob(job, why) {
+      return rows<{ id: string; status: string }[]>(await asUser.rpc('claude_job_add', { job, why }));
+    },
+    async moveJob({ job, status, note, sentOn, why }) {
+      return rows<string>(await asUser.rpc('claude_job_status', { job, status, note, sent_on: sentOn, why }));
     },
     async start(job, instructions) {
       return rows<string>(await asUser.rpc('claude_start', { job, instructions }));
