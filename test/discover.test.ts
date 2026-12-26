@@ -1,0 +1,271 @@
+/**
+ * Jobs that come in by themselves: the first filter, one round of reading job boards, and what the
+ * database hands out and saves. Every studio, job and address here is made up.
+ */
+import type { PGlite } from '@electric-sql/pglite';
+import { beforeAll, beforeEach, describe, expect, test } from 'vitest';
+import { askDetail, askList, type Board, type Listed, readList, textOf } from '../supabase/functions/discover/boards.ts';
+import { judge, type Miss, type Rules, type Verdict, yearsAsked } from '../supabase/functions/discover/filter.ts';
+import { discover, type DueBoard, type Read, type World } from '../supabase/functions/discover/run.ts';
+import { freshDb, runAs, runAsService } from './db.ts';
+
+const RULES: Rules = {
+  home: ['Atlantis', 'Coral City', 'Southern Seas'],
+  fields: { games: { titles: [], not: ['artist*', 'legal'], unsure: true }, ai: { titles: ['prompt*'], not: [], unsure: false }, other: { titles: ['tester*'], not: [], unsure: false } },
+  core: ['designer*', 'tester*', 'programmer*'],
+  senior: ['senior'],
+  high: ['director*'],
+  years: 5,
+};
+const job = (over: Partial<Listed> = {}): Listed => ({ id: '1', title: 'Game Designer', url: 'https://x.test/1', place: 'Oslo, Norway', text: 'We make games.', ...over });
+const look = (over: Partial<Listed> = {}, kind = 'games') => judge(job(over), kind, RULES) as Partial<Verdict & Miss>;
+
+describe('the first filter', () => {
+  test.each<[string, Partial<Listed>, string]>([
+    ['in my country', { place: 'Coral City' }, 'open'],
+    ['remote with my region named', { place: 'Remote', text: 'We hire remotely. Candidates based in the Southern Seas are welcome.' }, 'open'],
+    ['remote from anywhere', { place: 'Remote, Worldwide' }, 'open'],
+    ['remote and silent', { place: 'Remote' }, 'open'],
+    ['remote but listed in a country', { place: 'Remote, Norway' }, 'ask'],
+    ['on-site and silent', {}, 'ask'],
+    ['help with moving', { text: 'We offer relocation support.' }, 'helps'],
+    ['a visa', { text: 'Visa sponsorship is available for this role.' }, 'helps'],
+    ['no visa', { text: 'We are unable to provide visa sponsorship.' }, 'closed'],
+    ['no visa, but help with moving inside the country', { text: "We can't sponsor visas." }, 'closed'],
+    ['someone who can already work there', { text: 'You must be authorized to work in Norway.' }, 'closed'],
+    ['remote for residents only', { place: 'Remote', text: 'You must be located in Norway.' }, 'closed'],
+    ['sponsors of an event, not of a visa', { text: 'You will manage our sponsorship deals and support sponsors.' }, 'ask'],
+    ['a language named after my country', { title: 'Tester (Portuguese - Brazil)', place: 'Oslo' }, 'ask'],
+    ['a league named after my region', { title: 'Tester, Southern Seas League' }, 'ask'],
+    ['remote with my country in the title', { title: 'Tester (Atlantis)', place: 'Remote' }, 'open'],
+    ['a legal line about equal opportunities', { text: 'We are an equal opportunity employer and support work authorization to work in any state.' }, 'ask'],
+  ])('%s', (_, over, reach) => expect(look(over).reach ?? look(over).reason).toBe(reach === 'ask' && !look(over).reach ? 'place' : reach));
+
+  test('says which line made it decide', () => {
+    expect(look({ text: 'We make games.\n- We are unable to provide visa sponsorship.\nApply now.' }).why).toBe('We are unable to provide visa sponsorship.');
+  });
+  test('leaves out titles I would never take, and keeps unsure jobs only when they are close to what I do', () => {
+    expect(look({ title: 'Senior Artist', place: 'Coral City' })).toEqual({ reason: 'title', why: '"artist" is a word to leave out' });
+    expect(look({ title: 'Event Planner' })).toMatchObject({ reason: 'place' });
+    expect(look({ title: 'Event Planner', place: 'Coral City' }).ping).toBe(true);
+    expect(look({ title: 'Prompt Designer' }, 'ai')).toMatchObject({ reason: 'place' });
+    expect(look({ title: 'Driver', place: 'Coral City' }, 'ai')).toEqual({ reason: 'title', why: 'None of the words to look for are in the title' });
+  });
+  test('warns about a senior job without holding it back, up to a point', () => {
+    expect(look({ title: 'Senior Game Designer', place: 'Coral City', text: 'You have 3-5 years of experience.' })).toMatchObject({ ping: true, warnings: ['The title is for someone more senior', 'Asks for 3 years of experience'] });
+    expect(look({ title: 'Design Director', place: 'Coral City' }).ping).toBe(false);
+    expect(look({ place: 'Coral City', text: 'You have 8+ years of experience.' }).ping).toBe(false);
+    expect(look({ place: 'Coral City', text: 'You are fluent in German.' })).toMatchObject({ ping: false, warnings: ['Asks for German'] });
+    expect(look({ place: 'Coral City', text: 'Fluent German is a plus.' })).toMatchObject({ ping: true, warnings: [] });
+  });
+  test('reads the years asked, not the years a studio has', () => {
+    expect(yearsAsked('2+ years of experience with C#.\n4 years working on games.')).toBe(4);
+    expect(yearsAsked('Our team has 20 years of experience.\n10 years of experience is a plus.')).toBe(0);
+  });
+});
+
+const greenhouse = (jobs: object[]) => JSON.stringify({ jobs });
+const listed = (id: number, title: string, place: string, text = 'We make games.', days = 1) => ({ id, title, absolute_url: `https://jobs.test/${id}`, location: { name: place }, first_published: new Date(Date.UTC(2026, 11, 25 - days)).toISOString(), content: `&lt;p&gt;${text}&lt;/p&gt;` });
+
+test('reads a list, with text that was escaped twice', () => {
+  const board: Board = { system: 'greenhouse', slug: 'tidepool', region: '' };
+  const [one] = readList(board, greenhouse([listed(7, 'Tester', 'Oslo', 'Salt &amp;amp; sand')]), 0).jobs;
+  expect(one).toMatchObject({ id: '7', title: 'Tester', url: 'https://jobs.test/7', place: 'Oslo' });
+  expect(textOf(one!)).toBe('Salt & sand');
+  expect(askDetail(board, one!)).toBeUndefined();
+});
+
+/** A clock that only moves when something waits, and the answers for each address. */
+function world(answers: (url: string, headers: Record<string, string>) => Response) {
+  let now = Date.UTC(2026, 11, 25);
+  const calls: { url: string; at: number }[] = [];
+  const it: World = {
+    now: () => now,
+    wait: async (ms) => void (now += ms),
+    fetch: async (url, init) => {
+      calls.push({ url, at: now });
+      return answers(url, init.headers as Record<string, string>);
+    },
+  };
+  return { it, calls };
+}
+function store() {
+  const saved: Record<string, Read> = {};
+  const failed: Record<string, string> = {};
+  return {
+    saved,
+    failed,
+    save: async (board: string, read: Read) => ((saved[board] = read), read.jobs.length),
+    fail: async (board: string, problem: string) => void (failed[board] = problem),
+  };
+}
+const due = (over: Partial<DueBoard> = {}): DueBoard => ({ id: 'a', system: 'greenhouse', slug: 'tidepool', region: '', name: 'Tidepool', field: 'games', isNew: false, etag: null, seen: [], failures: 0, ...over });
+
+describe('one round', () => {
+  test('saves only new matches, and alerts for the ones I can take', async () => {
+    const kept = store();
+    const { it } = world(() => new Response(greenhouse([listed(1, 'Tester', 'Coral City'), listed(2, 'Game Designer', 'Coral City'), listed(3, 'Artist', 'Coral City'), listed(4, 'Programmer', 'Oslo')]), { headers: { etag: 'W/"2"' } }));
+    const done = await discover([due({ seen: ['1', '9'] })], RULES, kept, it);
+    expect(kept.saved.a).toMatchObject({ etag: 'W/"2"', seen: ['1', '2', '3', '4'], isNew: false });
+    expect(kept.saved.a!.jobs.map((found) => [found.title, found.reach, found.alert])).toEqual([['Game Designer', 'open', true], ['Programmer', 'ask', false]]);
+    expect(kept.saved.a!.misses).toEqual([{ title: 'Artist', url: 'https://jobs.test/3', place: 'Coral City', reason: 'title', why: '"artist" is a word to leave out' }]);
+    expect(done).toMatchObject({ boards: 1, added: 2, failed: 0 });
+  });
+  test('writes nothing for a board that did not change', async () => {
+    const kept = store();
+    const { it } = world((_, headers) => (headers['If-None-Match'] === 'W/"2"' ? new Response(null, { status: 304 }) : new Response(greenhouse([listed(1, 'Tester', 'Oslo')]))));
+    await discover([due({ etag: 'W/"2"', seen: ['1'] }), due({ id: 'b', slug: 'driftwood', seen: ['1'] })], RULES, kept, it);
+    expect(kept.saved).toEqual({});
+  });
+  test('a new board never alerts, and only keeps recent jobs I can clearly take', async () => {
+    const kept = store();
+    const { it } = world(() => new Response(greenhouse([listed(1, 'Tester', 'Coral City'), listed(2, 'Tester', 'Oslo'), listed(3, 'Game Designer', 'Coral City', 'We make games.', 90)])));
+    await discover([due({ isNew: true })], RULES, kept, it);
+    expect(kept.saved.a).toMatchObject({ isNew: false, seen: ['1', '2', '3'] });
+    expect(kept.saved.a!.jobs.map((found) => [found.url, found.alert])).toEqual([['https://jobs.test/1', false]]);
+    expect(kept.saved.a!.misses.map((missed) => [missed.url, missed.reason])).toEqual([['https://jobs.test/2', 'place']]);
+  });
+  test('the same job in two cities is one, with the city that suits me', async () => {
+    const kept = store();
+    const { it } = world(() => new Response(greenhouse([listed(1, 'Tester', 'Oslo'), listed(2, 'Tester', 'Coral City')])));
+    await discover([due()], RULES, kept, it);
+    expect(kept.saved.a!.jobs.map((found) => found.place)).toEqual(['Coral City']);
+  });
+  test('asks one address once a second at most, and stops in time', async () => {
+    const kept = store();
+    const { it, calls } = world(() => new Response(greenhouse([])));
+    await discover(Array.from({ length: 150 }, (_, at) => due({ id: `b${at}`, slug: `studio${at}` })), RULES, kept, it);
+    const gaps = calls.slice(1).map(({ at }, index) => at - calls[index]!.at);
+    expect(Math.min(...gaps)).toBeGreaterThanOrEqual(1000);
+    expect(calls.length).toBeLessThanOrEqual(101);
+    // The ones it didn't get to aren't broken.
+    expect(kept.failed).toEqual({});
+  });
+  test('a board that fails does not stop the others', async () => {
+    const kept = store();
+    const { it } = world((url) => (url.includes('sunken') ? new Response('gone', { status: 404 }) : new Response(greenhouse([listed(1, 'Tester', 'Oslo')]))));
+    await discover([due({ slug: 'sunken' }), due({ id: 'b' })], RULES, kept, it);
+    expect(kept.failed).toEqual({ a: 'It answered 404' });
+    expect(kept.saved.b!.jobs).toHaveLength(1);
+  });
+  test('a job whose page does not answer waits for the next round', async () => {
+    const kept = store();
+    const board = due({ system: 'smartrecruiters', slug: 'Tidepool' });
+    const list = askList(board).url;
+    const { it } = world((url) => (url === list ? new Response(JSON.stringify({ totalFound: 1, content: [{ id: '5', name: 'Tester', location: { city: 'Coral City' }, ref: 'https://x.test/5' }] }), { headers: { etag: '"1"' } }) : new Response('busy', { status: 503 })));
+    await discover([board], RULES, kept, it);
+    expect(kept.saved.a).toMatchObject({ seen: [], etag: null, jobs: [] });
+  });
+});
+
+describe('the database', () => {
+  const OWNER = '00000000-0000-0000-0000-00000000000a';
+  const EDITOR = '00000000-0000-0000-0000-00000000000e';
+  let db: PGlite;
+  let key: string;
+  const one = async <T>(sql: string, params: unknown[] = []) => (await db.query<T>(sql, params)).rows[0]!;
+  const claim = async () => (await runAsService<{ got: { boards: DueBoard[]; rules: Rules } }>(db, 'select public.discover_claim($1) as got', [key]))[0]!.got;
+  const save = async (board: string, jobs: object[], is_new = false) =>
+    (await runAsService<{ added: number }>(db, 'select public.discover_save($1, $2, $3, $4, $5, $6, $7) as added', [key, board, '"1"', ['1'], is_new, JSON.stringify(jobs), '[]']))[0]!.added;
+  const found = (over = {}) => ({ title: 'Tester', url: 'https://jobs.test/1', place: 'Coral City', text: 'We make games.', pay: '', posted: '2026-12-24T00:00:00Z', reach: 'open', why: "It's in Coral City", warnings: ['Asks for 3 years of experience'], alert: true, ...over });
+
+  beforeAll(async () => {
+    db = await freshDb();
+    await db.query(`insert into auth.users (id, email) values ($1, 'a@x.test'), ($2, 'e@x.test')`, [OWNER, EDITOR]);
+    await db.query(`insert into public.portfolio_members (user_id, role, email, display_name) values ($1, 'owner', 'a@x.test', 'A'), ($2, 'editor', 'e@x.test', 'E')`, [OWNER, EDITOR]);
+    key = (await one<{ decrypted_secret: string }>(`select decrypted_secret from vault.decrypted_secrets where name = 'discover_key'`)).decrypted_secret;
+  });
+  beforeEach(async () => {
+    await db.exec(`truncate public.job_boards, public.jobs cascade; truncate net.calls;
+      update public.job_search set rules = '${JSON.stringify(RULES)}', function_url = 'https://project.test/discover', is_on = true;
+      insert into public.job_boards (system, slug, name) values ('greenhouse', 'tidepool', 'Tidepool'), ('lever', 'driftwood', 'Driftwood');`);
+  });
+
+  test('the schedule calls the function only when something is due', async () => {
+    const calls = async () => (await one<{ n: number }>('select count(*)::int as n from net.calls')).n;
+    await db.exec('select public.discover_start()');
+    expect(await one('select url, headers from net.calls')).toMatchObject({ url: 'https://project.test/discover', headers: { 'x-discover-key': key } });
+    await claim();
+    await db.exec('select public.discover_start()');
+    expect(await calls()).toBe(1);
+    await db.exec(`update public.job_boards set next_at = now(); update public.job_search set is_on = false; select public.discover_start()`);
+    expect(await calls()).toBe(1);
+    expect((await claim()).boards).toEqual([]);
+    expect(key).toMatch(/^[0-9a-f]{64}$/);
+    expect((await db.query('select jobname, schedule from cron.job where jobname in (\'discover-jobs\', \'forget-old-runs\') order by jobname')).rows).toEqual([{ jobname: 'discover-jobs', schedule: '*/2 * * * *' }, { jobname: 'forget-old-runs', schedule: '17 4 * * *' }]);
+  });
+  test('hands out each board once every 10 minutes', async () => {
+    const { boards } = await claim();
+    expect(boards.map(({ name, isNew }) => [name, isNew])).toEqual([['Tidepool', true], ['Driftwood', true]]);
+    expect((await claim()).boards).toEqual([]);
+    expect((await db.query(`select name, extract(epoch from next_at - read_at)::int as wait from public.job_boards order by name`)).rows).toEqual([{ name: 'Driftwood', wait: 590 }, { name: 'Tidepool', wait: 590 }]);
+  });
+  test('takes as many boards as one run can read, the ones that waited longest first', async () => {
+    await db.exec(`truncate public.job_boards cascade;
+      insert into public.job_boards (system, slug, name, is_new, next_at) select 'lever', 'old-' || n, 'Old ' || n, false, now() - n * interval '1 minute' from generate_series(1, 70) n;
+      insert into public.job_boards (system, slug, name) select 'lever', 'new-' || n, 'New ' || n from generate_series(1, 7) n;`);
+    const first = (await claim()).boards;
+    expect([first.filter(({ isNew }) => isNew).length, first.filter(({ isNew }) => !isNew).length]).toEqual([5, 60]);
+    expect(first.some(({ slug }) => slug === 'old-10')).toBe(false);
+    expect((await claim()).boards).toHaveLength(12);
+  });
+  test('only gives work to who has the key', async () => {
+    await expect(runAsService(db, `select public.discover_claim('wrong')`)).rejects.toThrow("isn't the key");
+    await expect(runAsService(db, 'select public.discover_claim(null)')).rejects.toThrow("isn't the key");
+    for (const user of [null, OWNER]) await expect(runAs(db, user, 'select public.discover_claim($1)', [key])).rejects.toThrow('permission denied');
+  });
+  test('saves a job once, with what it needs to be judged and alerted', async () => {
+    const [board] = (await claim()).boards;
+    expect(await save(board!.id, [found(), found({ url: 'https://jobs.test/2' }), found({ url: 'https://jobs.test/3', title: 'Programmer', reach: 'ask', why: '', alert: false })])).toBe(2);
+    expect(await save(board!.id, [found()])).toBe(0);
+    const { rows } = await db.query('select lane, source, company, title, reach, reach_why, blockers, status, status_note, alert_at is not null as alerts from public.jobs order by url');
+    expect(rows).toEqual([
+      { lane: 'board', source: 'greenhouse', company: 'Tidepool', title: 'Tester', reach: 'open', reach_why: "It's in Coral City", blockers: ['Asks for 3 years of experience'], status: 'new', status_note: '', alerts: true },
+      { lane: 'board', source: 'greenhouse', company: 'Tidepool', title: 'Programmer', reach: 'ask', reach_why: '', blockers: ['Asks for 3 years of experience'], status: 'new', status_note: '', alerts: false },
+    ]);
+    expect(await one('select is_new, etag, seen from public.job_boards where id = $1', [board!.id])).toEqual({ is_new: false, etag: '"1"', seen: ['1'] });
+  });
+  test('a board that keeps failing waits longer, up to a day, and recovers', async () => {
+    const [board] = (await claim()).boards;
+    const waits: number[] = [];
+    for (let time = 0; time < 12; time++) {
+      await runAsService(db, 'select public.discover_fail($1, $2, $3)', [key, board!.id, 'It answered 500']);
+      waits.push((await one<{ wait: number }>('select extract(epoch from next_at - now())::int / 60 as wait from public.job_boards where id = $1', [board!.id])).wait);
+    }
+    expect([waits[0]! <= 10, waits[0]! >= 9, waits.at(-1)! <= 1440, waits.at(-1)! >= 1439]).toEqual([true, true, true, true]);
+    await save(board!.id, []);
+    expect(await one('select failures, last_error from public.job_boards where id = $1', [board!.id])).toEqual({ failures: 0, last_error: null });
+  });
+  test('an Admin changes the filter, and never over a change they have not seen', async () => {
+    const { version } = await one<{ version: number }>('select version from public.job_search');
+    const save = (rules: unknown, over = version) => runAs<{ version: number }>(db, OWNER, 'update public.job_search set rules = $1 where version = $2 returning version', [JSON.stringify(rules), over]);
+    expect(await save({ ...RULES, years: 7 })).toEqual([{ version: version + 1 }]);
+    expect(await save({ ...RULES, years: 9 })).toEqual([]);
+    const { fields, ...noFields } = RULES;
+    for (const broken of [noFields, { ...RULES, home: null }, { ...RULES, core: [''] }, { ...RULES, core: ['*'] }, { ...RULES, senior: [3] }, { ...RULES, years: '5' }, { ...RULES, years: -1 }, { ...RULES, fields: { games: fields.games } }, { ...RULES, fields: { games: fields.games, ai: fields.ai } }, { ...RULES, fields: { ...fields, ai: { titles: [], not: [] } } }]) {
+      await expect(save(broken, version + 1)).rejects.toThrow('check constraint');
+    }
+    expect((await claim()).rules.years).toBe(7);
+  });
+  test('open panels hear of changes to the settings, and not of the reading', async () => {
+    const heard = async () => (await db.query(`select event from realtime.messages where event = 'search'`)).rows.length;
+    await db.exec('delete from realtime.messages');
+    const [board] = (await claim()).boards;
+    await save(board!.id, []);
+    await runAsService(db, 'select public.discover_fail($1, $2, $3)', [key, board!.id, 'It answered 500']);
+    expect(await heard()).toBe(0);
+    await runAs(db, OWNER, `insert into public.job_boards (system, slug, name, field) values ('ashby', 'coral', 'Coral', 'ai')`);
+    await runAs(db, OWNER, `update public.job_boards set is_on = false where slug = 'coral'`);
+    await runAs(db, OWNER, 'update public.job_search set is_on = false');
+    expect(await heard()).toBe(3);
+  });
+  test('only the Owner and Admins see the search and the studios', async () => {
+    expect(await runAs(db, OWNER, 'select name from public.job_boards order by name')).toEqual([{ name: 'Driftwood' }, { name: 'Tidepool' }]);
+    expect(await runAs(db, OWNER, 'select is_on from public.job_search')).toEqual([{ is_on: true }]);
+    for (const table of ['job_search', 'job_boards']) {
+      expect(await runAs(db, EDITOR, `select * from public.${table}`)).toEqual([]);
+      await expect(runAs(db, null, `select * from public.${table}`)).rejects.toThrow('permission denied');
+    }
+    await expect(runAs(db, OWNER, `update public.job_search set function_url = 'https://elsewhere.test'`)).rejects.toThrow('permission denied');
+  });
+});

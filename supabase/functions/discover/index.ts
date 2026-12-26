@@ -1,0 +1,85 @@
+/**
+ * Reads the job boards that are due, LinkedIn's alert emails and the services that sell job posts,
+ * saves the new jobs that match and emails them. Only the database calls it (`discover_call`), with a
+ * key that it made and checks itself. The answer goes out right away, and the work goes on in the
+ * background.
+ */
+import { createClient } from '@supabase/supabase-js';
+import { type Alert, sendAlert } from './alerts.ts';
+import type { Rules } from './filter.ts';
+import { type Inbox, type MailRead, readInbox } from './linkedin.ts';
+import { discover, type DueBoard, type Store } from './run.ts';
+import { readService, type DueService, SERVICES } from './services.ts';
+
+/** Supabase's own, which Deno's types don't have. It keeps the function going after its answer. */
+declare const EdgeRuntime: { waitUntil(work: Promise<unknown>): void };
+
+function env(name: string): string {
+  const value = Deno.env.get(name);
+  if (!value) throw new Error(`Missing secret ${name}`);
+  return value;
+}
+const supabase = createClient(env('SUPABASE_URL'), (JSON.parse(env('SUPABASE_SECRET_KEYS')) as Record<string, string>).default!, { auth: { persistSession: false } });
+
+function rows<T>({ data, error }: { data: unknown; error: { message: string } | null }): T {
+  if (error) throw new Error(error.message);
+  return data as T;
+}
+
+/** A free function stops at 150 seconds, and one that stopped between sending and saying so would send twice. */
+const LAST_MAIL = 120_000;
+/** The last moment to start a search of a service, which can take most of a minute. */
+const LAST_SEARCH = 60_000;
+
+async function mail(key: string, start: number) {
+  if (Date.now() - start > LAST_MAIL) return;
+  const alert = rows<Alert | null>(await supabase.rpc('discover_alert', { key }));
+  if (!alert) return;
+  const problem = await sendAlert(alert, { fetch }).then(() => null, (error: Error) => error.message);
+  rows(await supabase.rpc('discover_alerted', { key, sent: alert.jobs.map(({ id }) => id), problem }));
+  console.log(JSON.stringify({ alerts: alert.jobs.length, problem }));
+}
+
+async function linkedIn(key: string) {
+  const inbox = rows<Inbox | null>(await supabase.rpc('discover_inbox', { key }));
+  if (!inbox) return;
+  const read = await readInbox(inbox, { fetch }).catch((error: Error): MailRead & { problem: string } => ({ jobs: [], misses: [], unread: 0, problem: error.message }));
+  const problem = 'problem' in read ? read.problem : null;
+  const added = rows<number>(await supabase.rpc('discover_inbox_read', { key, jobs: read.jobs, misses: read.misses, unread: read.unread, problem }));
+  console.log(JSON.stringify({ linkedIn: read.jobs.length, added, unread: read.unread, problem }));
+}
+
+async function services(key: string, start: number) {
+  for (;;) {
+    const due = rows<DueService | null>(await supabase.rpc('discover_service', { key }));
+    if (!due) return;
+    const { jobs, misses, used, searched, problem } = await readService(due, { fetch, now: Date.now }, start + LAST_SEARCH);
+    const added = rows<number>(await supabase.rpc('discover_service_read', { key, via: due.via, source: SERVICES[due.via]!.name, jobs, misses, used, searched, problem }));
+    console.log(JSON.stringify({ service: due.via, used, matched: jobs.length, added, problem }));
+  }
+}
+
+Deno.serve(async (request) => {
+  const start = Date.now();
+  const key = request.headers.get('x-discover-key');
+  if (request.method !== 'POST' || !key) return new Response(null, { status: 404 });
+  const { data, error } = await supabase.rpc('discover_claim', { key });
+  if (error) return new Response(null, { status: error.code === '42501' ? 403 : 500 });
+
+  const { rules, boards } = data as { rules: Rules; boards: DueBoard[] };
+  const store: Store = {
+    async save(board, { etag, seen, isNew, jobs, misses }) {
+      return rows<number>(await supabase.rpc('discover_save', { key, board, etag, seen, is_new: isNew, jobs, misses }));
+    },
+    async fail(board, problem) {
+      rows(await supabase.rpc('discover_fail', { key, board, problem }));
+    },
+  };
+  const reading = discover(boards, rules, store, { fetch, now: Date.now, wait: (ms) => new Promise((done) => setTimeout(done, ms)) }).then((done) => console.log(JSON.stringify(done)));
+  EdgeRuntime.waitUntil(
+    Promise.all([reading, linkedIn(key), services(key, start)].map((work) => work.catch((problem) => console.error(problem))))
+      .then(() => mail(key, start))
+      .catch((problem) => console.error(problem)),
+  );
+  return Response.json({ boards: boards.length }, { status: 202 });
+});

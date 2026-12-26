@@ -439,6 +439,10 @@ verify_jwt = true
 # token before the function runs, and the function reads the profile through it.
 verify_jwt = true
 
+[functions.discover]
+# The database's schedule calls it with a key of its own, which the function has the database check.
+verify_jwt = false
+
 [functions.career]
 # Claude's first request has no token yet, and needs the function's answer to learn where to
 # sign in. The function checks the token of every request after that.

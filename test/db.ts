@@ -12,6 +12,8 @@
  *     itself granted to both roles, so the policies alone decide who reads what
  *   - the realtime schema: messages, with its policies checked against realtime.topic() when
  *     someone joins a channel, and realtime.send(), which adds a message for a channel
+ *   - the schedule (cron), calls out of the database (net) and the vault, which only write down what
+ *     they were given. PGlite doesn't have those extensions, so the lines that ask for them are left out
  */
 import { PGlite } from '@electric-sql/pglite';
 import { readdirSync, readFileSync } from 'node:fs';
@@ -53,7 +55,26 @@ const SUPABASE_STAND_IN = `
     $$ insert into realtime.messages (topic, extension, event, payload, private) values (topic, 'broadcast', event, payload, private) $$;
   grant usage on schema realtime to anon, authenticated, service_role;
   grant select, insert on realtime.messages to anon, authenticated;
+
+  create schema extensions;
+  create function extensions.gen_random_bytes(many int) returns bytea language sql as $$ select decode(substr(repeat(md5(random()::text), 1 + many / 16), 1, many * 2), 'hex') $$;
+  create schema cron;
+  create table cron.job (jobid bigint generated always as identity, jobname text unique, schedule text, command text);
+  create table cron.job_run_details (jobid bigint, end_time timestamptz);
+  create function cron.schedule(job_name text, schedule text, command text) returns bigint language sql as
+    $$ insert into cron.job (jobname, schedule, command) values (job_name, schedule, command) returning jobid $$;
+  create schema net;
+  create table net.calls (id bigint generated always as identity, url text, headers jsonb);
+  create function net.http_post(url text, body jsonb default '{}', params jsonb default '{}', headers jsonb default '{}', timeout_milliseconds int default 2000) returns bigint language sql as
+    $$ insert into net.calls (url, headers) values (url, headers) returning id $$;
+  create schema vault;
+  create table vault.decrypted_secrets (id uuid default gen_random_uuid(), name text unique, decrypted_secret text, description text);
+  create function vault.create_secret(new_secret text, new_name text default null, new_description text default '') returns uuid language sql as
+    $$ insert into vault.decrypted_secrets (name, decrypted_secret, description) values (new_name, new_secret, new_description) returning id $$;
+  create function vault.update_secret(secret_id uuid, new_secret text default null) returns void language sql as
+    $$ update vault.decrypted_secrets set decrypted_secret = new_secret where id = secret_id $$;
 `;
+const MISSING = /^create extension .*\b(pg_cron|pg_net)\b.*;$/gm;
 
 const MIGRATIONS = new URL('../supabase/migrations/', import.meta.url);
 const migrations = readdirSync(MIGRATIONS).filter((f) => f.endsWith('.sql')).sort();
@@ -68,7 +89,7 @@ async function migrated(ahead?: { of: string; run: (db: PGlite) => Promise<unkno
   await db.query(`insert into auth.users (id, raw_user_meta_data) values ($1, '{"full_name": "Roger"}')`, [ROGER]);
   for (const file of migrations) {
     if (file === ahead?.of) await ahead.run(db);
-    await db.exec(readFileSync(new URL(file, MIGRATIONS), 'utf8'));
+    await db.exec(readFileSync(new URL(file, MIGRATIONS), 'utf8').replace(MISSING, ''));
   }
   await db.query(`insert into auth.users (id, raw_user_meta_data) values ($1, '{"name": "Kallista"}')`, [PLAYER]);
   await db.query(`update public.profiles set is_admin = true where id = $1`, [ROGER]);

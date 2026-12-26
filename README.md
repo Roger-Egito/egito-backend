@@ -23,9 +23,20 @@ in the other.
 | `supabase/migrations/*_one_workflow.sql` | The same steps for CVs, letters, layouts, the context and what Claude does: approved, Going live, published |
 | `supabase/migrations/*_jobs.sql` | Jobs to apply for, with their documents, answers, history and who helped, for the Owner and Admins only |
 | `supabase/migrations/*_jobs_claude.sql` | What Claude can do for a job, and only for that one |
+| `supabase/migrations/*_claude_chats.sql` | Requests that a chat with Claude starts by itself, and what waits until a person allows it |
+| `supabase/migrations/*_claude_site.sql` | What Claude can do with the site's settings and pictures, and which request a context proposal came from |
+| `supabase/migrations/*_claude_media.sql` | Clips and larger pictures for Claude, deleting media, the header's picture, and the CV PDFs it asks for |
+| `supabase/migrations/*_job_proposals.sql` | What Claude wants to change about a job, which waits in Changes until a person approves it |
+| `supabase/migrations/*_job_discovery.sql` | The job boards to read, what counts as a match, and the schedule that starts the reading |
+| `supabase/migrations/*_job_alerts.sql` | Who gets an email about new jobs, and what goes in the next one |
+| `supabase/migrations/*_linkedin_alerts.sql` | When LinkedIn's own alert emails are read, and what came of it |
+| `supabase/migrations/*_job_sources.sql` | Every source that had each job, the jobs that didn't match, and the services that sell job posts |
+| `supabase/migrations/*_owner_emails.sql` | Only the Owner sees people's email addresses |
 | `supabase/functions/portfolio` | The portfolio panel's Edge Function: reads the site, commits to `draft`, publishes |
 | `supabase/functions/wander-sheets` | Reads and writes Wander Data for Wander's Editor, so no Google token reaches the browser |
 | `supabase/functions/career` | The connector that gives Claude my career context, an MCP server over the tables of `*_context.sql` |
+| `supabase/functions/discover` | Reads studios' public job boards and saves the new jobs that match, then emails them |
+| `alert-mail` | The script that sends those emails and hands over LinkedIn's alerts, to paste into a Google account |
 | `supabase/config.toml` | Supabase CLI settings |
 | `test` | Every migration run on PGlite (Postgres in Node) as the roles the apps use, plus the Edge Function's tests |
 
@@ -165,10 +176,13 @@ added it, and the database holds it to these files and to the requests below: no
 function, stored file or channel of the project, and no approving, even for the Owner
 (`check_connected_app` in `*_claude.sql`).
 
-It also works on CVs, layouts and game posts, but only for a request someone made with "Edit with
-Claude" in the panel, and only while that request is open (`claude_requests`). It can list, read,
-create, duplicate, rename, edit and delete them, with one set of tools for the three kinds
-(`supabase/functions/career/requests.ts`). Files sent along are in the request too, and only that
+It also works on CVs, layouts, game posts, the site's settings and pictures, but only for a request, and only while that request is
+open (`claude_requests`). Someone makes one with "Edit with Claude" in the panel, or asks for a change
+in any chat, where Claude starts it with `start_request`. Reading and searching need no request. It can
+list, read, create, duplicate, rename, edit and delete CVs, layouts and posts, with one set of tools
+(`supabase/functions/career/requests.ts`). The settings are only edited (`site.ts`). Pictures and MP4
+clips are added from a file sent in the panel, set behind the header, and deleted when no game uses
+them (`media.ts`). Files sent along are in the request too, clips in the `claude-files` bucket, and only that
 person's Claude can read them. One that's already in the portfolio's media goes as its path, with a
 small copy of it if it's a picture.
 
@@ -180,6 +194,10 @@ small copy of it if it's a picture.
   too, and is settled once that's published (`claude_track_item` in `*_one_workflow.sql`).
 - **Deleting** only marks: a CV or a layout goes to the trash, and a game becomes a saved change
   that a person publishes or discards. A layout in use can't go to the trash, whoever asks.
+- **What waits for a yes:** a request from a chat can't delete something it didn't make, or change a
+  layout that CVs use, until a person presses Allow in the panel. A request from within 15 minutes of
+  that person's Claude working on a job can't change anything until then, since a job post is text
+  from strangers (`claude_holds` in `*_claude_chats.sql`).
 - **Limits:** a CV that was sent only gets duplicated. A change to a layout has to name how many
   CVs it reaches. Marking ready, approving and publishing stay with people.
 - **Resuming:** `open_request` says what was saved, what Claude left written as missing, and what
@@ -187,7 +205,14 @@ small copy of it if it's a picture.
 - **Checks:** each save answers with the words to avoid in the whole text, the page count and the
   compile errors. The Typst compiler doesn't fit in an Edge Function, so an open panel draws the CV
   and reports back (`claude_checks`). The save waits up to 12 seconds for that, and says "Not
-  checked" when no panel is open.
+  checked" when no panel is open. A post has to compile as MDX and pass the panel's rules (`pages.ts`),
+  or it isn't saved. A setting is checked the same way, and an edit only answers for what it breaks.
+- **CV PDFs for the site** need the Typst compiler too, so Claude asks for one and an open panel makes it,
+  checks it and puts it in review (`claude_pdfs`).
+- **Pictures** too big for an answer show as a smaller copy, which an open panel makes once
+  (`claude_views`).
+- **Context proposals** made during a request are listed with it. They still wait for the Owner, and
+  reverting the request doesn't touch them.
 
 ### Jobs
 
@@ -205,7 +230,12 @@ Claude drafts through its own tools (`supabase/functions/career/jobs.ts`), on a 
 that a person made in the panel or that their Claude started. A job post is text from strangers, so
 such a request changes nothing but that job's own CV, letter and answers (`claude_check_scope`), and
 one chat has a job at a time. Each save names the numbers, links and project names that aren't in the
-main CVs or the career context (`facts.ts`). What it does shows on the job's page, never in Changes.
+main CVs or the career context (`facts.ts`). The drafts are on
+the job's page.
+
+Adding a job, moving it to another status, its fit, and its drafts being ready are only proposals
+(`job_proposals`). The panel shows them right away, marked as waiting, and `jobs` changes once a person
+approves it in Changes. One that a person got ahead of, by moving the job since, can only be discarded.
 
 The function reads the words to avoid with the project's secret key, so Claude only hears about the
 ones in its own text. It reads games that have no saved change from the draft branch, with the
@@ -235,7 +265,86 @@ npx supabase functions deploy career --use-api
    left empty, and allow it on the panel's page.
    It then works in every Claude app signed in to that account. Each Admin adds it to their own.
 
-`START.md`, one of the files, lists what Claude reads first for each kind of task.
+`START.md`, one of the files, lists what Claude reads first for each kind of task. What it can change and
+how to go on are in `supabase/functions/career/texts.ts`, next to the tools they name.
+
+### Finding jobs
+
+Each board is read every 10 minutes. The database's schedule starts the `discover` function every 2, if
+one is due, so each run only takes some of them:
+
+1. **Claims** the boards that are due (`discover_claim`), up to 60, plus 5 that are new to the list. That
+   keeps a run inside what a free function gets, 2 seconds of processing and 256 MB.
+2. **Reads** them (`boards.ts`, `run.ts`), one request a second to each address, and only what changed
+   where the board can say so.
+3. **Filters** the new jobs without AI (`filter.ts`): a title I'd take, whether it can be done from where I
+   live, and what to warn about.
+4. **Saves** the matches (`discover_save`) and queues the good ones for an alert (`jobs.alert_at`). A board's first
+   read never alerts.
+5. **Notes** the ones that didn't match, without their text, and why (`job_misses`). They're there to see
+   whether the filter is too strict, and the panel can keep one anyway. A row takes about 435 bytes.
+
+The studios and the filter's words are private, so they're only in `job_boards` and `job_search`, which
+the Owner and Admins see and edit in the panel. The key between the schedule and the function is made by the migration
+and stays in Vault.
+
+```bash
+npm run push
+npx supabase functions deploy discover --use-api
+npx supabase db query --remote -f <the private file with the boards, the rules and the function's address>
+```
+
+Nothing is read until that file is loaded, once. After that, the panel's Jobs page changes all of it.
+
+#### Emails about them
+
+At the end of each run, the jobs waiting for an alert go out in one email (`discover_alert`, `alerts.ts`),
+40 at most. A Google account sends it, through a small script, because a free Edge Function can't
+send email by itself. If it fails, the panel says why and the next try is in 10 minutes. An answer that got lost
+on the way counts as a failure too, so an email can come twice, but none goes missing.
+
+To set up the account, signed in to it:
+
+1. On [script.google.com](https://script.google.com), make a new project and replace what's in it with
+   `alert-mail/Code.js`.
+2. Pick `start` next to Run and run it. Google asks for permission to read, send and delete the account's
+   email, since it has none for less, and warns that it hasn't verified the app, which is your own script.
+   The script only sends the alerts and reads LinkedIn's, but use an account made for this. The log then
+   shows the key.
+3. Deploy, New deployment, type Web app. Execute as **Me**, and access for **Anyone**. The key is what
+   keeps others out.
+4. In the panel, Jobs, Alerts: connect the account with the web app's address and the key, add who gets
+   the emails, and send a test.
+
+A free account can write to 100 recipients a day, so to 2 people 50 times. After that it stops until the
+next day, without a bill. To change the script later, use Manage deployments and give the same
+deployment a new version, so its address stays.
+
+#### LinkedIn's alerts
+
+LinkedIn doesn't let scripts read its site, so its jobs come from the alert emails it sends itself. With
+them arriving in the same Google account, and "Read LinkedIn's job alerts" on in the panel, `discover`
+asks the script for them every 10 minutes (`discover_inbox`, `linkedin.ts`). Each email has the title,
+company and place of its jobs, which go through the same filter. The post itself isn't read, so every one
+of these jobs says so. A job that doesn't look like the others is counted in the panel, not guessed.
+
+The script hands over only what `jobalerts-noreply@linkedin.com` sent, and no other email.
+
+#### Services that sell job posts
+
+TheirStack reads many sites, Indeed and LinkedIn among them. Fantastic Jobs, a tool on Apify, reads
+LinkedIn. `discover` asks both for the same four searches (`services.ts`): games companies or the titles
+of the filter, remote or in my country. What they give goes through the same filter.
+
+Each one needs a free account **without a card**, so it can't charge, and its key in the panel's
+Services view. The key goes to Vault. A month's jobs are spread over its days, and both stop at the
+limit in the panel. Every job they give counts, even one that was known already.
+
+#### Comparing the sources
+
+`job_finds` has every source that had a job, and when, not only the first. A job is the same one when the
+address is, or the company and the title within 60 days. The panel's job analytics read `job_facts` and
+`job_miss_counts`, which only show what the reader may see.
 
 ## License
 
