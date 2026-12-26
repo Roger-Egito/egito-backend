@@ -20,10 +20,11 @@ beforeAll(async () => {
 });
 
 test('a member sets and removes only their own icon', async () => {
+  const heard = async () => (await db.query('select event from realtime.messages where topic = $1', ['cvs'])).rows;
+  const before = (await heard()).length;
   await setIcon(EDITOR, ICON);
   expect(await icons()).toEqual([{ role: 'admin', icon: null }, { role: 'editor', icon: ICON }]);
-  const { rows } = await db.query('select event from realtime.messages where topic = $1', ['cvs']);
-  expect(rows).toEqual([{ event: 'changed' }]);
+  expect((await heard()).slice(before)).toEqual([{ event: 'changed' }]);
   await setIcon(EDITOR, null);
   expect((await icons()).every(({ icon }) => icon === null)).toBe(true);
   await expect(setIcon(PLAYER, ICON)).rejects.toThrow(/Only a member/);

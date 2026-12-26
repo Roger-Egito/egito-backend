@@ -189,6 +189,23 @@ describe('access requests', () => {
     expect(rows).toEqual([{ user_id: VISITOR, email: 'vi@example.com', display_name: 'Visitor' }]);
   });
 
+  test('only the Owner sees email addresses', async () => {
+    await request(VISITOR);
+    await db.query('update public.portfolio_members m set email = u.email from auth.users u where u.id = m.user_id');
+    const emails = await as<{ user_id: string; email: string }>(OWNER, 'select user_id, email from public.portfolio_emails()');
+    expect(emails).toContainEqual({ user_id: VISITOR, email: 'vi@example.com' });
+    expect(emails.map(({ user_id }) => user_id)).toEqual(expect.arrayContaining([OWNER, ADMIN, MODERATOR, EDITOR]));
+    for (const user of [ADMIN, MODERATOR, EDITOR, VISITOR]) await expect(as(user, 'select public.portfolio_emails()')).rejects.toThrow('Only the Owner');
+    await expect(as(null, 'select public.portfolio_emails()')).rejects.toThrow('permission denied');
+    for (const table of ['portfolio_members', 'portfolio_requests']) {
+      for (const user of [OWNER, ADMIN, MODERATOR, EDITOR, VISITOR]) {
+        for (const wanted of ['email', '*']) await expect(as(user, `select ${wanted} from public.${table}`)).rejects.toThrow('permission denied');
+        // Nor by guessing it.
+        await expect(as(user, `select user_id from public.${table} where email like 'v%'`)).rejects.toThrow('permission denied');
+      }
+    }
+  });
+
   test("the email and account can't be typed in", async () => {
     await expect(as(VISITOR, `insert into public.portfolio_requests (display_name, email) values ('x', 'roger@example.com')`)).rejects.toThrow(/permission denied/);
     await expect(as(VISITOR, `insert into public.portfolio_requests (user_id) values ($1)`, [PLAYER])).rejects.toThrow(/permission denied/);
@@ -601,10 +618,10 @@ describe("Wander's admin flag", () => {
     await as(VISITOR, `insert into public.portfolio_requests (display_name) values ('Vi')`);
 
     expect(await as(WANDER_ADMIN, 'select public.portfolio_my_role() as role')).toEqual([{ role: null }]);
-    expect(await as(WANDER_ADMIN, 'select * from public.portfolio_members')).toEqual([]);
+    expect(await as(WANDER_ADMIN, 'select user_id from public.portfolio_members')).toEqual([]);
     expect(await as(WANDER_ADMIN, 'select * from public.portfolio_changes')).toEqual([]);
     expect(await as(WANDER_ADMIN, 'select * from public.portfolio_deletions')).toEqual([]);
-    expect(await as(WANDER_ADMIN, 'select * from public.portfolio_requests')).toEqual([]);
+    expect(await as(WANDER_ADMIN, 'select user_id from public.portfolio_requests')).toEqual([]);
     expect(await as(WANDER_ADMIN, `select name from storage.objects where bucket_id = 'portfolio-media'`)).toEqual([]);
     await expect(setRole(WANDER_ADMIN, VISITOR, 'editor')).rejects.toThrow(/Only portfolio members/);
     await expect(setRole(WANDER_ADMIN, WANDER_ADMIN, 'admin')).rejects.toThrow(/Only portfolio members/);

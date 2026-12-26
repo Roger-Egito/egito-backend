@@ -30,7 +30,6 @@ import {
   isEditableText,
   isTextPath,
   mergeHistory,
-  nameOf,
   type Omitted,
   omittedCode,
   touchedBy,
@@ -61,7 +60,6 @@ export interface Member {
   userId: string;
   role: Role;
   displayName: string;
-  email: string | null;
 }
 
 export interface Deletion {
@@ -237,7 +235,7 @@ export async function commit(gh: GitHubApi, store: Store, only?: string[]): Prom
 
   const orderBefore = tree.has(ORDER_PATH) ? parseOrder(decodeText(await gh.blob(tree.get(ORDER_PATH)!.sha))) : [];
   const titles = await gameTitles(gh, allowed, tree);
-  const names = new Map((await store.members()).map((member) => [member.userId, nameOf(member)]));
+  const names = new Map((await store.members()).map((member) => [member.userId, member.displayName.trim()]));
   const message = commitMessage(allowed, tree, titles, names);
 
   const { tree: baseTree } = await gh.commit(head);

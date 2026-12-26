@@ -382,11 +382,6 @@ export function changedBetween(before: Map<string, TreeFile>, after: Map<string,
     });
 }
 
-/** The name a member goes by in commit messages: their display name, else their email's local part. */
-export function nameOf(member: { displayName: string; email: string | null }): string {
-  return member.displayName.trim() || member.email?.split('@')[0] || '';
-}
-
 // Draft status ---------------------------------------------------------------------------
 
 export type ChecksState = 'success' | 'failure' | 'pending' | 'missing';

@@ -197,8 +197,8 @@ class FakeStore implements Store {
   uploads = new Map<string, Uint8Array>();
   deletions = new Map<string, Deletion & { deletedBy: string | null }>();
   people: Member[] = [
-    { userId: 'ana', role: 'admin', displayName: 'Ana', email: 'ana@example.com' },
-    { userId: 'ed', role: 'editor', displayName: '', email: 'ed@example.com' },
+    { userId: 'ana', role: 'admin', displayName: 'Ana' },
+    { userId: 'ed', role: 'editor', displayName: 'Ed' },
   ];
   private clock = 0;
   /** Who saves through save(), as the session would stamp it. */
@@ -391,7 +391,7 @@ describe('commit', () => {
     store.add('src/content/games/destrua.mdx', 'text', 'new destrua', await shaOf('main', 'src/content/games/destrua.mdx'), 'ed');
     store.add('src/content/games/hotel-77.mdx', 'text', 'new hotel', await shaOf('main', 'src/content/games/hotel-77.mdx'), 'ana');
     await commit(gh, store);
-    expect(gh.commits.get(gh.branches.get('draft')!)!.author).toEqual({ name: 'Ana, ed', email: PANEL_AUTHOR_EMAIL });
+    expect(gh.commits.get(gh.branches.get('draft')!)!.author).toEqual({ name: 'Ana, Ed', email: PANEL_AUTHOR_EMAIL });
   });
 
   test('leaves the author to GitHub when nobody who saved is still a member', async () => {
@@ -528,7 +528,7 @@ describe('deleting and restoring a game', () => {
 
   test('a commit that deletes a game records it with its commit and old position', async () => {
     const result = await deleteDestrua();
-    expect(result.message).toBe('Reorder games and delete Destrua page (ed)');
+    expect(result.message).toBe('Reorder games and delete Destrua page (Ed)');
     expect(Object.keys(gh.filesAt('draft')).filter((p) => p.includes('destrua'))).toEqual([]);
     expect(store.deletions.get('destrua')).toEqual({ slug: 'destrua', commitSha: result.commit, position: 1, deletedBy: 'ed' });
   });

@@ -53,13 +53,12 @@ export function supabaseStore(asUser: SupabaseClient, admin: SupabaseClient): St
     },
 
     async members() {
-      const { data, error } = await asUser.from('portfolio_members').select('user_id, role, display_name, email');
+      const { data, error } = await asUser.from('portfolio_members').select('user_id, role, display_name');
       fail('Reading members', error);
-      return (data as { user_id: string; role: Role; display_name: string; email: string | null }[]).map((row): Member => ({
+      return (data as { user_id: string; role: Role; display_name: string }[]).map((row): Member => ({
         userId: row.user_id,
         role: row.role,
         displayName: row.display_name,
-        email: row.email,
       }));
     },
 

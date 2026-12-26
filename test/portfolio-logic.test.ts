@@ -22,7 +22,6 @@ import {
   requiredRole,
   isSlug,
   mergeHistory,
-  nameOf,
   parseOrder,
   titleOf,
   toBase64,
@@ -248,11 +247,6 @@ describe('commit messages', () => {
     expect(titleOf('---\norder: 10\ntitle: Cursed Blight\nimg: ./x.webp\n---\n\nBody')).toBe('Cursed Blight');
     expect(titleOf('---\r\ntitle: "Hotel 77"\r\n---\r\n')).toBe('Hotel 77');
     expect(titleOf('No frontmatter\ntitle: Nope')).toBe(null);
-  });
-
-  test("a member's name is their display name, else their email's local part", () => {
-    expect(nameOf({ displayName: ' Ana ', email: 'a@x.com' })).toBe('Ana');
-    expect(nameOf({ displayName: '', email: 'ana.s@x.com' })).toBe('ana.s');
   });
 });
 
