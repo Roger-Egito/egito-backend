@@ -126,6 +126,33 @@ describe('approving', () => {
   });
 });
 
+describe('sending back', () => {
+  const sendBack = (user: string, { id, revision }: Proposed, note = 'Shorter', app = false) => as(user, 'select public.context_send_back($1, $2, $3)', [id, revision, note], app);
+
+  test('is for the Owner in person, on the text they read, and keeps the proposal waiting', async () => {
+    const waiting = await propose(ADMIN, FILE, 1, 'text 2', { app: true });
+    await refused(() => sendBack(ADMIN, waiting), /./);
+    await refused(() => sendBack(OWNER, waiting, 'Shorter', true), /./);
+    await refused(() => sendBack(OWNER, { ...waiting, revision: 9 }), /./);
+    await sendBack(OWNER, waiting);
+    expect(await proposal(waiting.id)).toMatchObject({ status: 'pending', return_note: 'Shorter', returned_by: OWNER });
+  });
+
+  test('ends with an edit, or when its author or the Owner says it is ready', async () => {
+    const waiting = await propose(ADMIN, FILE, 1, 'text 2');
+    await sendBack(OWNER, waiting);
+    const edited = await propose(ADMIN, FILE, 1, 'text 3', { seen: waiting.revision, app: true });
+    expect(await proposal(waiting.id)).toMatchObject({ returned_at: null, return_note: null, content: 'text 3' });
+    await sendBack(OWNER, edited);
+    await refused(() => as(MODERATOR, 'select public.context_ready($1)', [waiting.id]), /./);
+    await refused(() => as(ADMIN, 'select public.context_ready($1)', [waiting.id], true), /Only a person/);
+    await as(ADMIN, 'select public.context_ready($1)', [waiting.id]);
+    expect(await proposal(waiting.id)).toMatchObject({ returned_at: null, status: 'pending' });
+    await approve(OWNER, edited);
+    expect((await file())!.content).toBe('text 3');
+  });
+});
+
 describe('proposing', () => {
   test('builds on the waiting proposal, and never over one that was not read', async () => {
     await propose(ADMIN, FILE, 1, 'hers', { why: 'New date' });

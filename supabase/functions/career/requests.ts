@@ -10,7 +10,7 @@ import type { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import type { WordLists } from '../portfolio/words.ts';
 import type { Draft } from './draft.ts';
-import { changeSets, checkEdit, type Edit, type Kind, wordsIn } from './edits.ts';
+import { changeSets, checkEdit, type Edit, type Form, formOf, type Kind, wordsIn } from './edits.ts';
 import { copyOf, coverOf, type Copy, Games, GAMES, newPage, type NewRow, pageOf, type Row, slugFrom, TAGS, titleOf, type Value, withField, wrongFields } from './games.ts';
 
 export const PANEL = 'https://egito-admin.github.io/portfolio-admin-panel/';
@@ -68,6 +68,10 @@ export interface Item {
   own_files?: { path: string; object: string; size: number }[];
   /** A CV made for a job, which stays out of the Changes page. */
   for_job?: boolean;
+  /** What a CV or a layout is for: a cover letter is a "cv" with the purpose "letter". */
+  purpose?: 'cv' | 'letter' | null;
+  /** A letter that's only words, for an email or a form. */
+  text_only?: boolean;
 }
 
 /** One thing Claude did, as the panel's history has it. */
@@ -78,6 +82,7 @@ export interface Done {
   name: string;
   affects: string[];
   for_job: boolean;
+  purpose?: 'cv' | 'letter' | null;
   reverted_at: string | null;
 }
 
@@ -104,6 +109,8 @@ interface Listed {
   status: string;
   sent: boolean;
   for_job: boolean;
+  purpose: 'cv' | 'letter';
+  text_only: boolean;
   category: string | null;
   folder: string | null;
   tags: string[];
@@ -169,16 +176,19 @@ const editorOf = (kind: Kind, id: string) => `${PANEL}#/${kind === 'post' ? 'gam
 const where = (isForJob: boolean | undefined) => (isForJob ? 'in the admin panel, with the other files of its job' : 'in the admin panel, on the Changes page');
 const NOT_YET = "It isn't on the site, and there's nothing to commit, push, download or paste.";
 const THE: Record<Kind, string> = { cv: 'the CV', layout: 'the CV layout', post: 'the page of the game' };
+const nounOf = ({ kind, purpose }: Pick<Item, 'kind' | 'purpose'>) => (purpose !== 'letter' ? THE[kind] : kind === 'layout' ? 'the cover letter layout' : 'the cover letter');
 const DID: Record<Done['action'], string> = { edit: 'edited', create: 'made', rename: 'renamed', details: 'changed the details of', layout: 'changed the layout of', delete: 'deleted' };
-const listed = (done: Done[]) => done.map(({ action, kind, item, name, affects, reverted_at }) => `- ${DID[action]} ${THE[kind]} "${name}" (id ${item})${affects.length ? `, which ${affects.length} CVs use` : ''}${reverted_at ? '. Someone reverted this since, so leave it that way unless the request says otherwise' : ''}`).join('\n');
+const listed = (done: Done[]) => done.map(({ action, kind, purpose, item, name, affects, reverted_at }) => `- ${DID[action]} ${nounOf({ kind, purpose })} "${name}" (id ${item})${affects.length ? `, which ${affects.length} CVs use` : ''}${reverted_at ? '. Someone reverted this since, so leave it that way unless the request says otherwise' : ''}`).join('\n');
 
 const quoted = (text: string) => text.replace(/^/gm, '> ');
 const commentText = ({ id, quote, body, by, answers }: Item['comments'][number]) =>
   [`- comment ${id}, by ${by ?? 'someone'}, about ${quote === null ? 'the whole text' : `“${quote}”`}:`, quoted(body), ...answers.map((answer) => `  answered by ${answer.through_claude ? 'you, for ' : ''}${answer.by ?? 'someone'}:\n${quoted(answer.body)}`)].join('\n');
 
-const HOW: Record<Kind, string> = {
+const HOW: Record<Form, string> = {
   cv: "It's Typst code. Change the words, and leave the function calls as they are. If its page is one page long, it has to stay that way. Each save says how many it has.",
-  layout: "It's Typst code that every CV using it shares.",
+  letter: "It's a cover letter in Typst code. Change the words, and leave the function calls as they are. Each paragraph and bullet stays on one line. It has to fit on one page. Each save says how many it has.",
+  text: "It's a cover letter as only text, for an email or a form's box. It goes out exactly as it's written, so there's no Typst code or Markdown in it: an empty line between paragraphs, \"- \" for a bullet, and links written out.",
+  layout: "It's Typst code that every CV or letter using it shares.",
   post: 'It\'s a page of the portfolio in MDX. The fields are between the two lines of ---, and the write-up after them. Each <Work> and <Media> tag stays on a line of its own, with an empty line after it opens and before it closes.',
 };
 
@@ -195,10 +205,10 @@ function filesText(kind: Kind, files: OpenRequest['files']): string {
 }
 
 /** What an item is besides its text. */
-function detailsText({ kind, id, sent, deleted, category, folder, tags, template, layout_name, used_by }: Item): string[] {
+function detailsText({ kind, id, sent, deleted, category, folder, tags, template, layout_name, used_by, text_only }: Item): string[] {
   return [
     `Its id is ${id}.`,
-    ...(kind === 'cv' ? [`Type: ${category ?? 'none'}. Folder: ${folder ?? 'none'}. Tags: ${tags?.join(', ') || 'none'}. Layout: ${layout_name ?? 'none'}.${template ? ' It\'s a template.' : ''}`] : []),
+    ...(kind === 'cv' ? [`Type: ${category ?? 'none'}. Folder: ${folder ?? 'none'}. Tags: ${tags?.join(', ') || 'none'}. Layout: ${text_only ? 'none, since it\'s only text' : (layout_name ?? 'none')}.${template ? ' It\'s a template.' : ''}`] : []),
     ...(kind === 'layout' ? [used_by?.length ? `${used_by.length} CVs use it, and a change to it changes all of them: ${used_by.join(', ')}. To change it, say cvs_affected: ${used_by.length}.` : 'No CV uses it.'] : []),
     ...(sent ? ["It was sent to someone, so it's locked and never changes. If the request needs it different, duplicate it and change the copy."] : []),
     ...(deleted ? ["It's deleted, so it can't be changed. Only a person can bring it back."] : []),
@@ -211,13 +221,13 @@ const commentsText = (comments: Item['comments']) =>
     : 'It has no open comments.';
 
 const itemText = (item: Item) =>
-  [detailsText(item).join(' '), HOW[item.kind], commentsText(item.comments), ...(item.layout ? [`===== Its layout, only to read =====\n${item.layout}`] : []), `===== The text as it is now =====\n${item.content}`].join('\n\n');
+  [detailsText(item).join(' '), HOW[formOf(item)], commentsText(item.comments), ...(item.layout ? [`===== Its layout, only to read =====\n${item.layout}`] : []), `===== The text as it is now =====\n${item.content}`].join('\n\n');
 
 function shown(request: OpenRequest): string {
   const { kind, name, instructions, files, before, talk, status, done, left } = request;
   const item = kind === null ? null : ({ ...request, kind } as Item);
   return [
-    `The person asked for this in the admin panel${item ? `, with ${THE[item.kind]} "${name}" open` : ''}:\n${quoted(instructions)}`,
+    `The person asked for this in the admin panel${item ? `, with ${nounOf(item)} "${name}" open` : ''}:\n${quoted(instructions)}`,
     ...(talk.length
       ? [`You answered this before, and the person wrote back. Go on from their last words, which come before the first request where the two don't fit:\n${talk.map(({ outcome, body }) => `${outcome ? `You (${outcome}):` : 'The person:'}\n${quoted(body)}`).join('\n')}`]
       : []),
@@ -231,7 +241,7 @@ function shown(request: OpenRequest): string {
     ...(files.length ? [filesText(kind ?? 'cv', files)] : []),
     `If you haven't yet in this conversation, call \`start\` with the task "${kind === 'post' ? 'post' : 'cv'}" now, then \`read_files\` for each project the change is about. Facts only come from there.`,
     `Then do what's asked with these tools. The request can cover several CVs, layouts and games' pages: \`list_items\` and \`read_item\` find and show them. Texts change with \`save_edit\`, one paragraph or bullet point at a time, as soon as each is ready: the person watches it change in the panel. Don't write the new text in the chat and don't ask before each save, since they can revert any of it with one click. This chat can be cut off between two saves, so each one leaves the whole text correct as it is, with no sentence or list half done, and says in left_to_do what's still missing after it. Change only what the request and the comments ask for. End with \`finish_request\`, also when you can't do it or have to ask something: the person reads your answer in the panel, not here.`,
-    ...(item ? [detailsText(item).join(' '), HOW[item.kind], commentsText(item.comments)] : []),
+    ...(item ? [detailsText(item).join(' '), HOW[formOf(item)], commentsText(item.comments)] : []),
     ...(item?.layout ? [`===== Its layout, only to read =====\n${item.layout}`] : []),
     ...(before !== null ? [`===== The text from before those edits, only to compare =====\n${before}`] : []),
     ...(item && item.content !== null ? [`===== The text as it is now =====\n${item.content}`] : []),
@@ -260,7 +270,7 @@ const DRAWING = { wait: 12_000, step: 800 };
 export function addRequestTools(server: McpServer, store: Requests, drawing = DRAWING) {
   const reply = (text: string) => ({ content: [{ type: 'text' as const, text }] });
   const request = z.uuid().describe('The id in the message that came from the panel');
-  const kind = z.enum(['cv', 'layout', 'post']).describe('"cv", "layout" for the look CVs share, or "post" for a game\'s page');
+  const kind = z.enum(['cv', 'layout', 'post']).describe('"cv" for a CV or a cover letter, "layout" for the look they share, or "post" for a game\'s page');
   const id = z.string().min(1).max(100).describe("The id list_items gives: a game's is its address, like hotel-77");
   const cvs_affected = z.int().optional().describe('Only for a layout that CVs use: how many, as read_item says, to confirm that all of them may change');
   const left_to_do = z.string().max(1000).optional().describe("What's still missing for the request after this, in a few words. If the chat is cut off, the next one goes on from it");
@@ -292,7 +302,7 @@ export function addRequestTools(server: McpServer, store: Requests, drawing = DR
   };
 
   /** What the checks say after a save: the words, and how the CV came out if a panel is open to draw it. */
-  const checked = async (request: string, kind: Kind, id: string, text: string | null, lists: WordLists): Promise<string> => {
+  const checked = async (request: string, kind: Form, id: string, text: string | null, lists: WordLists): Promise<string> => {
     const words = text === null ? [] : wordsIn(kind, text, lists);
     const notes = text === null ? [] : [words.length ? `Words to avoid that are in the whole text: ${words.join(', ')}.` : 'Words to avoid: none in the whole text.'];
     if (kind === 'post') return notes.join('\n');
@@ -323,7 +333,7 @@ export function addRequestTools(server: McpServer, store: Requests, drawing = DR
       const now = await itemOf(request, of.kind, of.id);
       const next = change(now);
       if (!next || next.body === now.content) return reply('It says that already, so there was nothing to save.');
-      const { stop, look } = checkEdit(now.kind, now.content, next.body, lists, files);
+      const { stop, look } = checkEdit(formOf(now), now.content, next.body, lists, files);
       refuse(stop);
       const isSaved = await store.save(request, {
         kind: now.kind, id: now.id, version: now.version, body: next.body, updates: now.kind === 'post' ? null : next.updates,
@@ -331,7 +341,7 @@ export function addRequestTools(server: McpServer, store: Requests, drawing = DR
       });
       if (!isSaved) continue;
       const notes = look.length ? `\nWorth a look:\n${look.map((problem) => `- ${problem}`).join('\n')}` : '';
-      return reply(`Saved. It's ${where(now.for_job)}, and in the editor of anyone who has it open. ${NOT_YET}${notes}\n${await checked(request, now.kind, now.id, next.body, lists)}${goOn}`);
+      return reply(`Saved. It's ${where(now.for_job)}, and in the editor of anyone who has it open. ${NOT_YET}${notes}\n${await checked(request, formOf(now), now.id, next.body, lists)}${goOn}`);
     }
     throw new Error('Nothing was saved, because someone is changing the text right now. Wait a moment and try again.');
   };
@@ -358,16 +368,17 @@ export function addRequestTools(server: McpServer, store: Requests, drawing = DR
   const tagsOf = async (games: Games) => Object.keys(JSON.parse((await games.text(TAGS)) ?? '{}') as object);
 
   /** What the details of a CV are called in the database. */
-  const cvDetails = (details: Record<string, Value>) => {
-    const { type, folder, tags, template, layout, ...others } = details;
+  const cvDetails = (details: Record<string, Value>, isNew = false) => {
+    const { type, folder, tags, template, layout, text_only, ...others } = details;
     const wrong = Object.keys(others).map((field) => `"${field}" isn't a detail of a CV. There are: type, folder, tags, template, layout.`);
+    if (text_only !== undefined && (typeof text_only !== 'boolean' || !isNew)) wrong.push('text_only is true or false, and only for a letter that\'s being made.');
     if (tags !== undefined && !(Array.isArray(tags) && tags.length <= 20)) wrong.push('tags is a list of up to 20 texts.');
     if (template !== undefined && typeof template !== 'boolean') wrong.push('template is true or false.');
     if (layout !== undefined && typeof layout !== 'string') wrong.push('layout is the id of a layout.');
     for (const [name, value] of Object.entries({ type, folder })) if (value !== undefined && value !== null && typeof value !== 'string') wrong.push(`${name} is a name, or null for none.`);
     refuse(wrong);
     return {
-      own: { ...(type === undefined ? {} : { category: type ?? '' }), ...(folder === undefined ? {} : { folder: folder ?? '' }), ...(tags === undefined ? {} : { tags }), ...(template === undefined ? {} : { template }) },
+      own: { ...(type === undefined ? {} : { category: type ?? '' }), ...(folder === undefined ? {} : { folder: folder ?? '' }), ...(tags === undefined ? {} : { tags }), ...(template === undefined ? {} : { template }), ...(text_only ? { text_only } : {}) },
       layout: layout as string | undefined,
     };
   };
@@ -387,7 +398,7 @@ export function addRequestTools(server: McpServer, store: Requests, drawing = DR
     'list_items',
     {
       title: 'List the CVs, layouts or games',
-      description: 'Lists all of one kind in the admin panel with their ids and details, and the types, folders or tags they can have. Only while a request is open.',
+      description: 'Lists all of one kind in the admin panel, cover letters among the CVs, with their ids and details, and the types, folders or tags they can have. Only while a request is open.',
       inputSchema: z.object({ request, kind }),
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
@@ -400,7 +411,7 @@ export function addRequestTools(server: McpServer, store: Requests, drawing = DR
       }
       const { items, categories, folders } = await store.list(request, kind);
       const line = (item: Listed) =>
-        [`- ${item.name} (id ${item.id})`, ...(kind === 'cv' ? [`type ${item.category ?? 'none'}`, `folder ${item.folder ?? 'none'}`, `layout ${item.layout_name ?? 'none'}`, ...(item.tags.length ? [`tags ${item.tags.join(' + ')}`] : []), ...(item.template ? ['a template'] : []), ...(item.for_job ? ['made for a job'] : [])] : [item.used_by.length ? `used by ${item.used_by.length} CVs: ${item.used_by.join(' + ')}` : 'used by no CV']), ...(item.status === 'archived' ? ['archived'] : []), ...(item.sent ? ['sent, so locked'] : [])].join(', ');
+        [`- ${item.name} (id ${item.id})`, ...(item.purpose === 'letter' ? [kind === 'layout' ? 'for cover letters' : item.text_only ? 'a cover letter as only text' : 'a cover letter'] : []), ...(kind === 'cv' ? [`type ${item.category ?? 'none'}`, `folder ${item.folder ?? 'none'}`, `layout ${item.layout_name ?? 'none'}`, ...(item.tags.length ? [`tags ${item.tags.join(' + ')}`] : []), ...(item.template ? ['a template'] : []), ...(item.for_job ? ['made for a job'] : [])] : [item.used_by.length ? `used by ${item.used_by.length} CVs: ${item.used_by.join(' + ')}` : 'used by no CV']), ...(item.status === 'archived' ? ['archived'] : []), ...(item.sent ? ['sent, so locked'] : [])].join(', ');
       return reply([items.length ? items.map(line).join('\n') : 'There are none.', ...(kind === 'cv' ? [`Types: ${categories.join(', ')}. Folders: ${folders.join(', ')}.`] : [])].join('\n'));
     },
   );
@@ -415,7 +426,7 @@ export function addRequestTools(server: McpServer, store: Requests, drawing = DR
     },
     async ({ request, kind, id }) => {
       const item = await whole(await store.read(request, kind, id));
-      return reply(`This is ${THE[kind]} "${item.name}". ${itemText(item)}`);
+      return reply(`This is ${nounOf(item)} "${item.name}". ${itemText(item)}`);
     },
   );
 
@@ -458,14 +469,14 @@ export function addRequestTools(server: McpServer, store: Requests, drawing = DR
   const name = z.string().trim().min(1).max(120);
   const details = z
     .record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.array(z.string()), z.null()]))
-    .describe('Of a CV: type and folder (their names, or null for none), tags (a list), template (true or false) and layout (the id of one). Of a game: the fields between the --- of its page, like tags, roles, startDate, summary or urlSteam, null to take one out. A layout has none');
+    .describe('Of a CV: type and folder (their names, or null for none), tags (a list), template (true or false) and layout (the id of one). A cover letter is a CV made with a layout for letters, or with text_only true for one that is only words, for an email or a form. Of a game: the fields between the --- of its page, like tags, roles, startDate, summary or urlSteam, null to take one out. A layout has none');
   const address = z.string().max(80).optional().describe("Only for a game: its address on the site, like hotel-77. Made from the name if it's left out");
 
   server.registerTool(
     'create_item',
     {
       title: 'Make a CV, a layout or a game',
-      description: 'Makes a new item in the admin panel, only when the request asks for one. To start from one that exists, use duplicate_item. A game needs a cover that is already in the portfolio\'s media, and is only on the site once a person publishes it.',
+      description: 'Makes a new CV, cover letter, layout or game in the admin panel, only when the request asks for one. A layout for letters defines letter(), where one for CVs defines cv(). To start from one that exists, use duplicate_item. A game needs a cover that is already in the portfolio\'s media, and is only on the site once a person publishes it.',
       inputSchema: z.object({
         request, kind, name, address,
         content: z.string().min(1).max(200_000).describe('Its whole text: the Typst code of a CV or a layout, or the write-up of a game, without its fields'),
@@ -479,12 +490,14 @@ export function addRequestTools(server: McpServer, store: Requests, drawing = DR
       const lists = await store.wordLists();
       checkName(name, lists);
       if (kind !== 'post') {
-        const { own, layout } = cvDetails(details);
-        const { stop } = checkEdit(kind, '', content, lists);
+        const { own, layout } = cvDetails(details, true);
+        const form = formOf({ kind, text_only: own.text_only === true });
+        const { stop } = checkEdit(form, '', content, lists);
         refuse(stop);
         const made = crypto.randomUUID();
         await store.create(request, { kind, id: made, name, body: content.replace(/\r\n?/g, '\n'), details: { ...own, ...(layout ? { layout } : {}) }, copyOf: null, files: [], left: left_to_do });
-        return reply(`Made ${THE[kind]} "${name}", with the id ${made}. It's in the panel's CV library and on the Changes page: ${editorOf(kind, made)}\n${await checked(request, kind, made, content, lists)}${goOn}`);
+        const now = await store.read(request, kind, made);
+        return reply(`Made ${nounOf(now)} "${name}", with the id ${made}. It's in the panel's library and on the Changes page: ${editorOf(kind, made)}\n${await checked(request, formOf(now), made, content, lists)}${goOn}`);
       }
       const slug = address ?? slugFrom(name);
       let page = '';

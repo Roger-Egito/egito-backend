@@ -30,10 +30,10 @@ export function databaseStore(asUser: SupabaseClient, admin: SupabaseClient, dra
       return rows<ContextFile[]>(await (paths ? all.in('path', paths) : all));
     },
     async waiting(paths) {
-      return rows<Proposal[]>(await asUser.from('context_proposals').select('id, path, content, revision, note, status, answer, updated_at').eq('status', 'pending').in('path', paths));
+      return rows<Proposal[]>(await asUser.from('context_proposals').select('id, path, content, revision, note, status, answer, returned_at, return_note, updated_at').eq('status', 'pending').in('path', paths));
     },
     async proposals(limit) {
-      return rows<Proposal[]>(await asUser.from('context_proposals').select('id, path, revision, note, status, answer, updated_at').order('updated_at', { ascending: false }).limit(limit));
+      return rows<Proposal[]>(await asUser.from('context_proposals').select('id, path, revision, note, status, answer, returned_at, return_note, updated_at').order('updated_at', { ascending: false }).limit(limit));
     },
     async propose({ path, version, content, why, waitingRevision }) {
       rows(await asUser.rpc('context_propose', { file: path, base: version, body: content, why, seen: waitingRevision }));

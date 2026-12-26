@@ -129,6 +129,22 @@ describe('CVs', () => {
     expect(await call('read_item', { request, kind: 'cv', id: ids.sent })).toMatch(/it's locked and never changes[^]*#project\(\[One\]\)/);
   });
 
+  test('can be cover letters, with a page or as only text', async () => {
+    const look = madeId(await call('create_item', { request, kind: 'layout', name: 'For letters', content: '#let letter(body) = body\n' }));
+    const answer = await call('create_item', { request, kind: 'cv', name: 'Letter', content: 'Hi *team*\n', details: { layout: look } });
+    expect(answer).toContain('Made the cover letter "Letter"');
+    // A bracket that never closes breaks Typst code, and is only a sad face in a text.
+    const text = await call('create_item', { request, kind: 'cv', name: 'Letter for the form', content: 'Hi team :(\n', details: { text_only: true } });
+    expect(await cv(madeId(text))).toMatchObject({ purpose: 'letter', is_text: true, layout_id: null });
+    const all = await call('list_items', { request, kind: 'cv' });
+    expect(all).toMatch(/- Letter \(id [^)]*\), a cover letter,/);
+    expect(all).toMatch(/- Letter for the form \(id [^)]*\), a cover letter as only text,/);
+    expect(await call('read_item', { request, kind: 'cv', id: madeId(text) })).toMatch(/This is the cover letter[^]*goes out exactly as it's written/);
+    await expect(call('create_item', { request, kind: 'cv', name: 'Wrong', content: 'x', details: { text_only: 'yes' } })).rejects.toThrow(/text_only is true or false/);
+    await expect(call('edit_details', { request, kind: 'cv', id: madeId(answer), details: { text_only: true } })).rejects.toThrow(/being made/);
+    await expect(call('edit_details', { request, kind: 'cv', id: madeId(answer), details: { layout: ids.plain } })).rejects.toThrow(/for CVs, and this is a cover letter/);
+  });
+
   test('are made, copied with their files, and changed by id, in one request', async () => {
     const made = madeId(await call('create_item', { request, kind: 'cv', name: 'New', content: '= Hi\n', details: { type: 'designer', folder: 'Main', tags: ['a', 'b'], layout: ids.plain } }));
     expect(await cv(made)).toMatchObject({ name: 'New', content: '= Hi\n', category_id: ids.type, folder_id: ids.folder, tags: ['a', 'b'], layout_id: ids.plain });

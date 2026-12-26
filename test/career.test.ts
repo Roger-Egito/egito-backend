@@ -153,6 +153,18 @@ describe('proposing', () => {
     expect(applyEdits('a b', [{ old_text: 'a', new_text: '$& c' }, { old_text: 'c', new_text: 'd' }])).toBe('$& d b');
   });
 
+  test('a proposal sent back says so, with the note, until it is edited', async () => {
+    await call(ADMIN, 'propose_file', { path: 'sent.md', version: 0, content: 'x', why: 'A new file' });
+    const [{ id }] = await as<{ id: string }>(OWNER, `select id from public.context_proposals where path = 'sent.md'`);
+    await as(OWNER, `select public.context_send_back($1, 1, 'Shorter')`, [id], false);
+    const said = 'Roger sent this back to be changed: Shorter';
+    expect((await call(ADMIN, 'read_files', { paths: ['sent.md'] })).text).toContain(said);
+    expect((await call(ADMIN, 'list_proposals')).text).toContain(said);
+    await call(ADMIN, 'propose_file', { path: 'sent.md', version: 0, waiting_revision: 1, content: 'y', why: 'Shorter now' });
+    expect((await call(ADMIN, 'read_files', { paths: ['sent.md'] })).text).not.toContain('sent this back');
+    await call(ADMIN, 'withdraw_proposal', { id });
+  });
+
   test('a declined proposal comes back with the answer, and a waiting one can be withdrawn', async () => {
     await call(ADMIN, 'propose_file', { path: 'new.md', version: 0, content: 'x', why: 'A new file' });
     expect((await call(ADMIN, 'read_files', { paths: ['new.md'] })).text).toContain('(not approved yet)');

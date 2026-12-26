@@ -25,6 +25,9 @@ export interface Proposal {
   note: string;
   status: 'pending' | 'approved' | 'declined' | 'withdrawn';
   answer: string;
+  /** Set while Roger waits for it to change, with the note, if there is one. */
+  returned_at?: string | null;
+  return_note?: string | null;
   updated_at: string;
 }
 
@@ -97,11 +100,13 @@ export function searchFiles(files: ContextFile[], query: string): string[] {
   );
 }
 
+const sentBack = ({ returned_at, return_note }: Pick<Proposal, 'returned_at' | 'return_note'>) => (returned_at ? `Roger sent this back to be changed${return_note ? `: ${return_note}` : '.'}\n` : '');
+
 const show = (file: ContextFile, waiting?: Proposal) => {
   const text = `===== ${file.path} (version ${file.version}) =====\n${file.content}`;
   if (!waiting) return text;
   const change = waiting.content === null ? 'It would delete the file.' : `The file as proposed:\n${waiting.content}`;
-  return `${text}\n----- Waiting for approval on ${file.path} (waiting_revision ${waiting.revision}): ${waiting.note}\nDon't use it as fact yet. An edit builds on this text, not on the one above.\n${change}`;
+  return `${text}\n----- Waiting for approval on ${file.path} (waiting_revision ${waiting.revision}): ${waiting.note}\n${sentBack(waiting)}Don't use it as fact yet. An edit builds on this text, not on the one above.\n${change}`;
 };
 
 const NO_ACCESS = "There are no files for this account. Either it isn't an Admin of the portfolio panel, or the first upload hasn't happened. Tell the person, and don't write career text without the files.";
@@ -224,14 +229,14 @@ export function careerServer(store: Store): McpServer {
     'list_proposals',
     {
       title: 'List proposals',
-      description: 'The newest proposed changes: which are waiting, and what Roger answered to the decided ones.',
+      description: 'The newest proposed changes: which are waiting, which Roger sent back to be changed, and the answers to the decided ones.',
       inputSchema: z.object({}),
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
     async () => {
       const rows = await store.proposals(20);
       if (rows.length === 0) return reply('Nothing was proposed yet.');
-      return reply(rows.map((p) => `${p.status} | ${p.path} | ${p.updated_at.slice(0, 10)} | id ${p.id}\n  ${p.note.replace(/\n/g, '\n  ')}${p.answer ? `\n  Roger: ${p.answer}` : ''}`).join('\n'));
+      return reply(rows.map((p) => `${p.status} | ${p.path} | ${p.updated_at.slice(0, 10)} | id ${p.id}\n  ${p.note.replace(/\n/g, '\n  ')}${p.status === 'pending' && p.returned_at ? `\n  ${sentBack(p).trim()}` : ''}${p.answer ? `\n  Roger: ${p.answer}` : ''}`).join('\n'));
     },
   );
 

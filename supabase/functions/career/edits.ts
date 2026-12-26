@@ -14,6 +14,9 @@ export interface Edit {
 }
 
 export type Kind = 'cv' | 'layout' | 'post';
+/** What a text is to the checks. A cover letter is a "cv" everywhere else, with a page of its own or as only text. */
+export type Form = Kind | 'letter' | 'text';
+export const formOf = ({ kind, purpose, text_only }: { kind: Kind; purpose?: string | null; text_only?: boolean }): Form => (text_only ? 'text' : kind === 'cv' && purpose === 'letter' ? 'letter' : kind);
 
 const lines = (text: string) => text.replace(/\r\n?/g, '\n');
 
@@ -64,15 +67,15 @@ const added = (before: string[], after: string[]) => {
 /** Every place of the words in a text, as the text has them. */
 const found = (text: string, words: string[]) => words.flatMap((word) => (text.match(wordPattern(word)) ?? []).map((form) => form.replace(/\s+/g, ' ')));
 
-/** The parts of a text that are about a company: a CV's projects and jobs that name it, or a whole page that does. */
-function aboutCompany(kind: Kind, text: string, called: string[]): string {
+/** The parts of a text that are about a company: a CV's projects and jobs that name it, a letter's paragraphs and bullets, or a whole page that does. */
+function aboutCompany(kind: Form, text: string, called: string[]): string {
   const names = called.map(wordPattern);
-  const parts = kind === 'post' ? [text] : text.split(/^(?=#(?:project|job)\(|=+ )/m).filter((part) => /^#(project|job)\(/.test(part));
+  const parts = kind === 'post' ? [text] : kind === 'letter' || kind === 'text' ? text.split('\n') : text.split(/^(?=#(?:project|job)\(|=+ )/m).filter((part) => /^#(project|job)\(/.test(part));
   return parts.filter((part) => names.some((name) => part.search(name) >= 0)).join('\n');
 }
 
 /** The words to avoid that a whole text has, private ones and those of the companies it names. */
-export function wordsIn(kind: Kind, text: string, lists: WordLists): string[] {
+export function wordsIn(kind: Form, text: string, lists: WordLists): string[] {
   const all = [...found(text, lists.never), ...lists.companies.flatMap(({ name, aliases, words }) => found(aboutCompany(kind, text, [name, ...aliases]), words))];
   return [...new Set(all.map((word) => `"${word}"`))];
 }
@@ -134,14 +137,14 @@ export function openBrackets(text: string): string {
  * worth telling the person, who can have a reason for it. `media` has the paths of pictures and
  * clips known to exist.
  */
-export function checkEdit(kind: Kind, before: string, after: string, lists: WordLists, media: string[] = []): { stop: string[]; look: string[] } {
+export function checkEdit(kind: Form, before: string, after: string, lists: WordLists, media: string[] = []): { stop: string[]; look: string[] } {
   const stop: string[] = [];
   const look: string[] = [];
   for (const word of new Set(added(found(before, lists.never), found(after, lists.never)))) stop.push(`"${word}" has to stay private. Leave it out, and don't hint at it.`);
   const dash = kind === 'post' ? /[\u2013\u2014]|(?<=\s)--(?=\s)/g : /[\u2013\u2014]|(?<!-)---?(?!-)/g;
   if (count(after, dash) > count(before, dash)) stop.push('It adds a long dash. Rewrite the sentence without one.');
   if (kind === 'post') stop.push(...added(tagProblems(before), tagProblems(after)), ...added(fieldProblems(before), fieldProblems(after)));
-  else if (openBrackets(after) && !openBrackets(before)) stop.push(`A bracket doesn't pair up in the code: ${openBrackets(after)}`);
+  else if (kind !== 'text' && openBrackets(after) && !openBrackets(before)) stop.push(`A bracket doesn't pair up in the code: ${openBrackets(after)}`);
 
   for (const { name, aliases, words } of lists.companies) {
     const [was, is] = [before, after].map((text) => found(aboutCompany(kind, text, [name, ...aliases]), words));
