@@ -3,7 +3,7 @@
  * save which file, the media bucket, and that Wander's admin flag grants nothing here.
  */
 import type { PGlite } from '@electric-sql/pglite';
-import { beforeEach, describe, expect, test } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test } from 'vitest';
 import { freshDb, PLAYER, ROGER, runAs, runAsService } from './db.ts';
 
 // ROGER from db.ts is Wander's admin (profiles.is_admin) and has no portfolio role here.
@@ -29,6 +29,7 @@ beforeEach(async () => {
     await db.query('insert into public.portfolio_members (user_id, role) values ($1, $2)', [id, role]);
   }
 });
+afterEach(() => db.close());
 
 const as = <T>(user: string | null, sql: string, params: unknown[] = []) => runAs<T>(db, user, sql, params);
 const roleOf = async (user: string) =>

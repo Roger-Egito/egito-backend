@@ -12,6 +12,7 @@ import type { Company } from '../portfolio/words.ts';
 import { contentTypeOf } from '../portfolio/logic.ts';
 import type { Draft } from './draft.ts';
 import type { Row } from './games.ts';
+import type { PastAnswer, SavedAnswer, WaitingJob } from './jobs.ts';
 import type { Done, Drawn, Item, OpenRequest, SentFile } from './requests.ts';
 import type { ContextFile, Proposal, Store } from './server.ts';
 
@@ -104,6 +105,24 @@ export function databaseStore(asUser: SupabaseClient, admin: SupabaseClient, dra
     },
     async finish(request, summary, outcome) {
       return rows<Done[]>(await asUser.rpc('claude_finish', { request, summary, outcome }));
+    },
+    async sources(request) {
+      return rows<string[]>(await asUser.rpc('claude_sources', { request }));
+    },
+    async jobs() {
+      return rows<WaitingJob[]>(await asUser.rpc('claude_jobs', {}));
+    },
+    async start(job, instructions) {
+      return rows<string>(await asUser.rpc('claude_start', { job, instructions }));
+    },
+    async fit(request, { fit, notes, blockers, reach, category }) {
+      rows(await asUser.rpc('claude_fit', { request, fit, notes, blockers, reach, category }));
+    },
+    async saveAnswers(request, answers, left) {
+      return rows<SavedAnswer[]>(await asUser.rpc('claude_save_answers', { request, answers, left_to_do: left }));
+    },
+    async pastAnswers(request, kind) {
+      return rows<PastAnswer[]>(await asUser.rpc('claude_past_answers', { request, about: kind }));
     },
     async wordLists() {
       const [names, companies] = await Promise.all([

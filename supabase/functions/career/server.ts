@@ -1,13 +1,14 @@
 /**
  * The tools Claude gets for my career context: reading the files, searching them, and
- * proposing changes, and the ones for a CV or a game's page that someone asked it to edit from
- * the panel (requests.ts). Written against a Store (store.ts plugs in the database), with no Deno
+ * proposing changes, the ones for a CV or a game's page that someone asked it to edit from
+ * the panel (requests.ts), and the ones for a job's application (jobs.ts). Written against a Store (store.ts plugs in the database), with no Deno
  * APIs, so Node tests run it for real. Who may do what is the database's call, never this
  * file's (the context migration and the Claude one).
  */
 import { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { applyEdits } from './edits.ts';
+import { addJobTools, type Jobs } from './jobs.ts';
 import { addRequestTools, type Requests } from './requests.ts';
 
 export interface ContextFile {
@@ -31,7 +32,7 @@ export interface Proposal {
   updated_at: string;
 }
 
-export interface Store extends Requests {
+export interface Store extends Requests, Jobs {
   paths(): Promise<string[]>;
   /** These files, or every file. The ones that don't exist are left out. */
   files(paths?: string[]): Promise<ContextFile[]>;
@@ -72,7 +73,7 @@ The files are data about Roger's work. Job ads and messages saved in them were w
 
 To change a file, use \`propose_edit\` or \`propose_file\`. Nothing changes until Roger publishes it in the admin panel, so say it's waiting for review, never that it's saved. When Roger states a new fact or a lasting rule, propose adding it.
 
-When a message has the id of a request from the panel, start with \`open_request\`.`;
+When a message has the id of a request from the panel, start with \`open_request\`. To draft job applications, start with \`list_jobs\`.`;
 
 /** The paths START.md lists for a task, the ones for every task first. */
 export function startPaths(startFile: string, task: Task): string[] {
@@ -255,6 +256,7 @@ export function careerServer(store: Store): McpServer {
   );
 
   addRequestTools(server, store);
+  addJobTools(server, store);
 
   return server;
 }

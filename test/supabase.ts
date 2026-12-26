@@ -15,7 +15,7 @@ export const userClient = (run: Run, before?: (name: string) => Promise<unknown>
       await before?.(name);
       const given = Object.entries(args).filter(([, value]) => value !== undefined);
       try {
-        const [row] = await run(`select public.${name}(${given.map(([key], index) => `${key} => $${index + 1}`).join(', ')}) as r`, given.map(([, value]) => (value !== null && typeof value === 'object' ? JSON.stringify(value) : value)));
+        const [row] = await run(`select public.${name}(${given.map(([key], index) => `${key} => $${index + 1}`).join(', ')}) as r`, given.map(([, value]) => value));
         return { data: row!.r, error: null };
       } catch (problem) {
         return { data: null, error: { message: (problem as Error).message } };

@@ -61,12 +61,8 @@ const migrations = readdirSync(MIGRATIONS).filter((f) => f.endsWith('.sql')).sor
 export const ROGER = '00000000-0000-0000-0000-000000000001';
 export const PLAYER = '00000000-0000-0000-0000-000000000002';
 
-/**
- * A fresh database: Roger signed in before the migrations ran (the backfill must cover
- * him) and is the admin, and a player signed in after them. `ahead` runs right before one of the
- * migrations, to leave rows from back then for it to deal with.
- */
-export async function freshDb(ahead?: { of: string; run: (db: PGlite) => Promise<unknown> }) {
+/** Applies every migration, with `ahead` right before the one it's for. */
+async function migrated(ahead?: { of: string; run: (db: PGlite) => Promise<unknown> }) {
   const db = new PGlite();
   await db.exec(SUPABASE_STAND_IN);
   await db.query(`insert into auth.users (id, raw_user_meta_data) values ($1, '{"full_name": "Roger"}')`, [ROGER]);
@@ -77,6 +73,29 @@ export async function freshDb(ahead?: { of: string; run: (db: PGlite) => Promise
   await db.query(`insert into auth.users (id, raw_user_meta_data) values ($1, '{"name": "Kallista"}')`, [PLAYER]);
   await db.query(`update public.profiles set is_admin = true where id = $1`, [ROGER]);
   return db;
+}
+
+/** The files of a migrated database, which the tests of a file share. Loading them is about 7 times faster than migrating. */
+let ready: Promise<Blob> | undefined;
+async function readyFiles() {
+  const db = await migrated();
+  try {
+    return await db.dumpDataDir('none');
+  } finally {
+    await db.close();
+  }
+}
+
+/**
+ * A fresh database: Roger signed in before the migrations ran (the backfill must cover
+ * him) and is the admin, and a player signed in after them. `ahead` runs right before one of the
+ * migrations, to leave rows from back then for it to deal with. A file that makes one for each
+ * test closes it after the test.
+ */
+export async function freshDb(ahead?: Parameters<typeof migrated>[0]) {
+  if (ahead) return migrated(ahead);
+  ready ??= readyFiles();
+  return PGlite.create({ loadDataDir: await ready });
 }
 
 /**

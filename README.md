@@ -21,6 +21,8 @@ in the other.
 | `supabase/migrations/*_cv_site.sql` | A CV's PDF that replaces one on the site, as a change that says what it was made from |
 | `supabase/migrations/*_cv_review.sql` | The review of edits to a CV's code, which stays in the database |
 | `supabase/migrations/*_one_workflow.sql` | The same steps for CVs, letters, layouts, the context and what Claude does: approved, Going live, published |
+| `supabase/migrations/*_jobs.sql` | Jobs to apply for, with their documents, answers, history and who helped, for the Owner and Admins only |
+| `supabase/migrations/*_jobs_claude.sql` | What Claude can do for a job, and only for that one |
 | `supabase/functions/portfolio` | The portfolio panel's Edge Function: reads the site, commits to `draft`, publishes |
 | `supabase/functions/wander-sheets` | Reads and writes Wander Data for Wander's Editor, so no Google token reaches the browser |
 | `supabase/functions/career` | The connector that gives Claude my career context, an MCP server over the tables of `*_context.sql` |
@@ -40,7 +42,8 @@ npm run typecheck    # tsc for the Node side, deno check for the Edge Functions
 ```
 
 The tests don't need Docker or a Supabase project. `test/db.ts` applies every migration to
-an in-process Postgres with a small stand-in for Supabase's auth and storage schemas.
+an in-process Postgres with a small stand-in for Supabase's auth and storage schemas, once for
+each test file, and hands out copies of it.
 
 The Edge Functions keep everything that doesn't need Deno in plain modules (`logic.ts`,
 `github.ts` and `actions.ts`, `sheets.ts`, or `server.ts`), so the Node tests import them directly with
@@ -185,6 +188,24 @@ small copy of it if it's a picture.
   compile errors. The Typst compiler doesn't fit in an Edge Function, so an open panel draws the CV
   and reports back (`claude_checks`). The save waits up to 12 seconds for that, and says "Not
   checked" when no panel is open.
+
+### Jobs
+
+Jobs to apply for, each with its post, a CV and a letter from the CV library, and the answers to its
+form (`*_jobs.sql`). The Owner and Admins see all of it, except who gets paid for helping: that's
+for the Owner and the person it's about. Where a job is only changes through the `job_` functions,
+which Claude can't call:
+
+- **Accepting and sending** name the version of each draft that was on the screen, and are refused
+  if someone changed one since. An edit after that takes the acceptance back.
+- **Sending** works once. It locks the documents and answers that went out.
+- **`job:<id>`** is the channel for who's on a job and for what changes in its answers.
+
+Claude drafts through its own tools (`supabase/functions/career/jobs.ts`), on a request about the job
+that a person made in the panel or that their Claude started. A job post is text from strangers, so
+such a request changes nothing but that job's own CV, letter and answers (`claude_check_scope`), and
+one chat has a job at a time. Each save names the numbers, links and project names that aren't in the
+main CVs or the career context (`facts.ts`). What it does shows on the job's page, never in Changes.
 
 The function reads the words to avoid with the project's secret key, so Claude only hears about the
 ones in its own text. It reads games that have no saved change from the draft branch, with the

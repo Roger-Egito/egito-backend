@@ -3,7 +3,7 @@
  * over the version it started from, and nobody outside the Alpha group has any.
  */
 import type { PGlite } from '@electric-sql/pglite';
-import { beforeEach, describe, expect, test } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test } from 'vitest';
 import { freshDb, PLAYER, ROGER, runAs } from './db.ts';
 
 const ALPHA = '00000000-0000-0000-0000-000000000003';
@@ -22,6 +22,7 @@ beforeEach(async () => {
   await db.query('update public.profiles set is_alpha = true where id = $1', [ALPHA]);
   mine = await create(ALPHA);
 });
+afterEach(() => db.close());
 
 describe('a character', () => {
   test('is seen, saved and deleted only by its owner, not even by an admin', async () => {

@@ -3,13 +3,14 @@
  * of Supabase's own pieces).
  */
 import type { PGlite } from '@electric-sql/pglite';
-import { beforeEach, describe, expect, test } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test } from 'vitest';
 import { freshDb, PLAYER, ROGER, runAs } from './db.ts';
 
 let db: PGlite;
 beforeEach(async () => {
   db = await freshDb();
 });
+afterEach(() => db.close());
 
 const as = <T>(user: string | null, sql: string, params: unknown[] = []) => runAs<T>(db, user, sql, params);
 

@@ -3,7 +3,7 @@
  * can make themselves a patron or write the snapshot through the API.
  */
 import type { PGlite } from '@electric-sql/pglite';
-import { beforeEach, describe, expect, test } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test } from 'vitest';
 import { freshDb, PLAYER, ROGER, runAs } from './db.ts';
 
 const PATRON = '00000000-0000-0000-0000-000000000004';
@@ -19,6 +19,7 @@ beforeEach(async () => {
   // table owner here).
   await db.query(`insert into storage.objects (bucket_id, name) values ('patreon', 'rules-0.1.0-beta.json'), ('alpha', 'rules-0.1.0-beta.json')`);
 });
+afterEach(() => db.close());
 
 const as = <T>(user: string | null, sql: string, params: unknown[] = []) => runAs<T>(db, user, sql, params);
 const files = (user: string | null) => as<{ bucket_id: string }>(user, 'select bucket_id from storage.objects order by bucket_id');

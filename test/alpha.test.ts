@@ -3,7 +3,7 @@
  * can join the group or write the snapshot through the API.
  */
 import type { PGlite } from '@electric-sql/pglite';
-import { beforeEach, describe, expect, test } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test } from 'vitest';
 import { freshDb, PLAYER, ROGER, runAs } from './db.ts';
 
 const ALPHA = '00000000-0000-0000-0000-000000000003';
@@ -19,6 +19,7 @@ beforeEach(async () => {
   await db.query(`insert into storage.buckets (id, name) values ('other', 'other')`);
   await db.query(`insert into storage.objects (bucket_id, name) values ('other', 'secret.json')`);
 });
+afterEach(() => db.close());
 
 const as = <T>(user: string | null, sql: string, params: unknown[] = []) => runAs<T>(db, user, sql, params);
 const files = (user: string | null) => as<{ name: string }>(user, 'select name from storage.objects order by name');

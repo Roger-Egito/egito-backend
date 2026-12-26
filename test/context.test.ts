@@ -216,7 +216,7 @@ describe('an app connected to the Owner', () => {
   };
 
   test('reaches the career context, the edits it was asked for and nothing else in the Data API', async () => {
-    const calls = ['context_propose', 'context_withdraw', 'claude_open', 'claude_file', 'claude_list', 'claude_read', 'claude_save', 'claude_answer', 'claude_change', 'claude_create', 'claude_post', 'claude_check', 'claude_finish'];
+    const calls = ['context_propose', 'context_withdraw', 'claude_open', 'claude_file', 'claude_list', 'claude_read', 'claude_save', 'claude_answer', 'claude_change', 'claude_create', 'claude_post', 'claude_check', 'claude_finish', 'claude_jobs', 'claude_start', 'claude_past_answers', 'claude_sources', 'claude_fit', 'claude_save_answers'];
     for (const path of ['/context_files', '/context_versions', '/context_proposals', ...calls.map((name) => `/rpc/${name}`)]) await request(path, true);
     const { rows } = await db.query<{ path: string }>(`
       select '/' || c.relname as path from pg_class c where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'v') and c.relname not like 'context\\_%'
