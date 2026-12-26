@@ -340,11 +340,14 @@ describe('what it can reach', () => {
     expect(await ids(EDITOR)).toEqual([ofPost]);
   });
 
-  test("isn't on the list anymore once it's approved, and old requests go away", async () => {
+  test("isn't on the list anymore once it's published, and old requests go away", async () => {
     const id = await askCv();
     await save(id, 'Made', 'Built');
     await as(ADMIN, 'select public.cv_set_ready($1, true)', [cv]);
     await as(OWNER, 'select public.cv_approve($1, $2)', [cv, (await doc()).version]);
+    expect((await asked(id)).settled_at).toBeNull();
+    await as(OWNER, 'select public.cv_go_live($1)', [cv]);
+    await as(OWNER, 'select public.cv_publish($1)', [cv]);
     expect((await asked(id)).settled_at).not.toBeNull();
     // What it did is history. One that did nothing isn't.
     const idle = await askCv();
@@ -383,11 +386,14 @@ describe('its answer', () => {
     expect(await current(ADMIN)).toMatchObject([{ outcome: 'done', summary: 'Done it.' }]);
   });
 
-  test('stays after the edits are approved, until the person closes it', async () => {
+  test('stays after the edits are published, until the person closes it', async () => {
     const id = await askCv();
     await save(id, 'Made', 'Built');
     await finish(id, 'done');
     await as(OWNER, 'select public.cv_approve($1, $2)', [cv, (await doc()).version]);
+    expect((await asked(id)).settled_at).toBeNull();
+    await as(OWNER, 'select public.cv_go_live($1)', [cv]);
+    await as(OWNER, 'select public.cv_publish($1)', [cv]);
     expect(await current(ADMIN)).toMatchObject([{ id, settled_at: expect.any(String) }]);
     // It was for someone else, and nothing of it waits anymore.
     expect(await current(OWNER)).toEqual([]);

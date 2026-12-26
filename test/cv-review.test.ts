@@ -1,4 +1,4 @@
-/** Edits to a CV's code on the review board: their cards come and go by themselves, and approving is the last step. */
+/** Edits to a CV's code on the review board: their cards come and go by themselves, and publishing is the last step. */
 import type { PGlite } from '@electric-sql/pglite';
 import { afterEach, beforeAll, beforeEach, describe, expect, test } from 'vitest';
 import { freshDb } from './db.ts';
@@ -39,11 +39,17 @@ interface Card {
   ready_at: string | null;
   review_note: string | null;
   noted_by: string | null;
+  approved_at: string | null;
+  going_live_at: string | null;
+  is_code_changed: boolean;
+  files: { path: string; what: string }[];
 }
 const cards = async (user = ADMIN) => (await as<{ cards: Card[] }>(user, 'select public.cv_waiting() as cards'))[0]!.cards;
 const names = async () => (await cards()).map((card) => card.name);
 const ready = (id: string, is = true, user = ADMIN) => as(user, 'select public.cv_set_ready($1, $2)', [id, is]);
 const approve = (id: string, seen: number, user = ADMIN) => as(user, 'select public.cv_approve($1, $2)', [id, seen]);
+const goLive = (id: string, user = ADMIN) => as(user, 'select public.cv_go_live($1)', [id]);
+const publish = (id: string, user = ADMIN) => as(user, 'select public.cv_publish($1)', [id]);
 const versions = async (id: string) => (await db.query<{ content: string }>('select content from public.cv_versions where document_id = $1 order by number', [id])).rows.map((row) => row.content);
 
 beforeAll(async () => {
@@ -89,7 +95,7 @@ describe('an edit', () => {
 
   test('of its files counts too', async () => {
     await as(ADMIN, 'select public.cv_put_file($1, $2, $3, 10)', [cv, 'photo.png', `${cv}/files/11111111-1111-1111-1111-111111111111`]);
-    expect(await names()).toEqual(['Designer']);
+    expect(await cards()).toMatchObject([{ name: 'Designer', is_code_changed: false, files: [{ path: 'photo.png', what: 'Added' }] }]);
     await as(ADMIN, 'select public.cv_remove_file(id) from public.cv_files');
     expect(await cards()).toEqual([]);
   });
@@ -119,15 +125,23 @@ describe('an edit', () => {
 });
 
 describe('the review', () => {
-  test('approves the version that was read, which is the last step', async () => {
+  test('approves the version that was read, moves it to Going live, and publishes it', async () => {
     await edit(OWNER, cv, 'text 2');
     await ready(cv);
     expect(await cards()).toMatchObject([{ version: 2, updated_by: OWNER, ready_at: expect.any(String) }]);
     await refused(() => approve(cv, 1), /Someone changed Designer while you were reading it/);
+    await refused(() => goLive(cv), /isn't approved anymore/);
     await approve(cv, 2);
+    expect(await cards()).toMatchObject([{ approved_at: expect.any(String), going_live_at: null }]);
+    await refused(() => publish(cv), /isn't in Going live/);
+    await goLive(cv);
+    expect(await cards()).toMatchObject([{ going_live_at: expect.any(String), is_code_changed: true, files: [] }]);
+    // Until it's published, the next edits are still compared with the version from before.
+    expect((await doc(cv)).approved_version).toBe(1);
+    await publish(cv);
     expect(await cards()).toEqual([]);
     expect((await doc(cv)).approved_version).toBe(2);
-    await refused(() => approve(cv, 2), /no edits waiting/);
+    await refused(() => approve(cv, 2), /isn't on the board anymore/);
 
     // The next edit is compared with it, and it stays in the history.
     await edit(ADMIN, cv, 'text 3');
@@ -145,6 +159,19 @@ describe('the review', () => {
     await ready(cv);
     await ready(cv, false);
     expect(await cards()).toMatchObject([{ ready_at: null }]);
+  });
+
+  test('loses its approval to an edit, from Going live too, and to Unapprove', async () => {
+    await edit(OWNER, cv, 'text 2');
+    await ready(cv);
+    await approve(cv, 2);
+    await as(ADMIN, 'select public.cv_unapprove($1)', [cv]);
+    expect(await cards()).toMatchObject([{ ready_at: expect.any(String), approved_at: null }]);
+    await approve(cv, 2);
+    await goLive(cv);
+    await edit(ADMIN, cv, 'text 3');
+    expect(await cards()).toMatchObject([{ version: 3, ready_at: null, approved_at: null, going_live_at: null }]);
+    await refused(() => publish(cv), /isn't in Going live/);
   });
 
   test('sends it back with a note that stays until it is ready again', async () => {
@@ -171,7 +198,7 @@ describe('the review', () => {
   test('is for Admins and the Owner', async () => {
     await edit(ADMIN, cv, 'text 2');
     expect(await cards(EDITOR)).toEqual([]);
-    for (const step of [() => ready(cv, true, EDITOR), () => approve(cv, 2, EDITOR), () => as(EDITOR, `select public.cv_send_back($1, '')`, [cv])]) await refused(step, /Only an Admin/);
+    for (const step of [() => ready(cv, true, EDITOR), () => approve(cv, 2, EDITOR), () => as(EDITOR, `select public.cv_send_back($1, '')`, [cv]), () => as(EDITOR, 'select public.cv_unapprove($1)', [cv]), () => goLive(cv, EDITOR), () => publish(cv, EDITOR)]) await refused(step, /Only an Admin/);
     await refused(() => as(ADMIN, 'delete from public.cv_edits'), /permission denied/);
     await refused(() => as(ADMIN, 'update public.cv_documents set approved_version = 9'), /permission denied/);
   });

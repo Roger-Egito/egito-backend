@@ -31,6 +31,12 @@ type Proposed = { id: string; revision: number };
 const propose = async (user: string, path: string, base: number, body: string | null, { seen = 0, app = false, why = 'Because' } = {}) =>
   (await as<{ context_propose: Proposed }>(user, 'select public.context_propose($1, $2, $3, $4, $5)', [path, base, body, why, seen], app))[0]!.context_propose;
 const approve = (user: string, { id, revision }: Proposed, app = false) => as(user, 'select public.context_approve($1, $2)', [id, revision], app);
+const goLive = (user: string, { id, revision }: Proposed, app = false) => as(user, 'select public.context_go_live($1, $2)', [id, revision], app);
+const publish = (user: string, { id, revision }: Proposed, app = false) => as(user, 'select public.context_publish($1, $2)', [id, revision], app);
+/** Every step, one after the other. */
+const release = async (change: Proposed) => {
+  for (const step of [approve, goLive, publish]) await step(OWNER, change);
+};
 const file = async (path = FILE) => (await db.query<{ content: string; version: number; updated_by: string }>('select content, version, updated_by from public.context_files where path = $1', [path])).rows[0];
 const proposal = async (id: string) => (await db.query<Record<string, unknown>>('select * from public.context_proposals where id = $1', [id])).rows[0]!;
 
@@ -40,7 +46,7 @@ beforeAll(async () => {
     await db.query('insert into auth.users (id, email) values ($1, $2)', [id, `${role}@example.com`]);
     await db.query('insert into public.portfolio_members (user_id, role) values ($1, $2)', [id, role]);
   }
-  await approve(OWNER, await propose(OWNER, FILE, 0, 'text 1'));
+  await release(await propose(OWNER, FILE, 0, 'text 1'));
 });
 beforeEach(() => db.exec('begin'));
 afterEach(() => db.exec('rollback'));
@@ -87,13 +93,21 @@ describe('who can see and propose', () => {
   });
 });
 
-describe('approving', () => {
+describe('approving and publishing', () => {
   test('only the Owner can, and never through a connected app', async () => {
     const waiting = await propose(ADMIN, FILE, 1, 'text 2');
     await refused(() => approve(ADMIN, waiting), /Only the Owner/);
     await refused(() => approve(OWNER, waiting, true), /Only the Owner/);
     await refused(() => throughApp(OWNER, 'select public.context_decline($1, 1)', [waiting.id]), /Only the Owner/);
+    await refused(() => goLive(OWNER, waiting), /isn't approved anymore/);
     await approve(OWNER, waiting);
+    await refused(() => publish(OWNER, waiting), /isn't in Going live/);
+    await refused(() => goLive(ADMIN, waiting), /Only the Owner/);
+    await goLive(OWNER, waiting);
+    await refused(() => publish(OWNER, waiting, true), /Only the Owner/);
+    // The file is what it was until the last step.
+    expect((await file())!.content).toBe('text 1');
+    await publish(OWNER, waiting);
     expect(await file()).toEqual({ content: 'text 2', version: 2, updated_by: ADMIN });
     const { rows } = await db.query('select version, content, author, approved_by from public.context_versions where path = $1 order by version', [FILE]);
     expect(rows).toEqual([
@@ -109,6 +123,20 @@ describe('approving', () => {
     await refused(() => approve(OWNER, first), /changed meanwhile/);
   });
 
+  test('an edit, a send back and Unapprove take the approval off', async () => {
+    let waiting = await propose(ADMIN, FILE, 1, 'text 2');
+    await approve(OWNER, waiting);
+    await goLive(OWNER, waiting);
+    waiting = await propose(ADMIN, FILE, 1, 'text 3', { seen: 1, app: true });
+    expect(await proposal(waiting.id)).toMatchObject({ approved_at: null, going_live_at: null });
+    await approve(OWNER, waiting);
+    await as(OWNER, 'select public.context_unapprove($1, $2)', [waiting.id, waiting.revision]);
+    expect(await proposal(waiting.id)).toMatchObject({ status: 'pending', approved_at: null, returned_at: null });
+    await approve(OWNER, waiting);
+    await as(OWNER, `select public.context_send_back($1, $2, 'Shorter')`, [waiting.id, waiting.revision]);
+    expect(await proposal(waiting.id)).toMatchObject({ approved_at: null, return_note: 'Shorter' });
+  });
+
   test('a declined proposal keeps its reason and changes nothing', async () => {
     const { id } = await propose(ADMIN, FILE, 1, 'text 2');
     await as(OWNER, 'select public.context_decline($1, 1, $2)', [id, ' Not true ']);
@@ -117,9 +145,9 @@ describe('approving', () => {
   });
 
   test('a deleted file keeps its history, and a new one there continues it', async () => {
-    await approve(OWNER, await propose(ADMIN, FILE, 1, null));
+    await release(await propose(ADMIN, FILE, 1, null));
     expect(await file()).toBeUndefined();
-    await approve(OWNER, await propose(ADMIN, FILE, 0, 'back'));
+    await release(await propose(ADMIN, FILE, 0, 'back'));
     expect(await file()).toMatchObject({ content: 'back', version: 3 });
     const { rows } = await db.query('select content from public.context_versions where path = $1 order by version', [FILE]);
     expect(rows).toEqual([{ content: 'text 1' }, { content: null }, { content: 'back' }]);
@@ -148,7 +176,7 @@ describe('sending back', () => {
     await refused(() => as(ADMIN, 'select public.context_ready($1)', [waiting.id], true), /Only a person/);
     await as(ADMIN, 'select public.context_ready($1)', [waiting.id]);
     expect(await proposal(waiting.id)).toMatchObject({ returned_at: null, status: 'pending' });
-    await approve(OWNER, edited);
+    await release(edited);
     expect((await file())!.content).toBe('text 3');
   });
 });

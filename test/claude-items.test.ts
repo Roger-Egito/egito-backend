@@ -88,6 +88,26 @@ const did = async () => (await db.query<Action>('select * from public.claude_act
 const last = async () => (await did()).at(-1)!;
 const madeId = (answer: string) => /with the id ([0-9a-f-]{36})/.exec(answer)![1]!;
 const revert = async (actions: number[], force = false, user = ADMIN) => (await as<{ r: { conflicts: { what: string; name: string; now?: Record<string, unknown> }[]; uploads: string[] } }>(user, 'select public.claude_revert($1, $2) as r', [actions, force]))[0]!.r;
+interface Card {
+  name: string;
+  ready_at: string | null;
+  approved_at: string | null;
+  through_claude: boolean;
+  is_code_changed: boolean;
+}
+const refused = async (run: () => Promise<unknown>, message: RegExp) => {
+  await db.exec('savepoint attempt');
+  await expect(run()).rejects.toThrow(message);
+  await db.exec('rollback to savepoint attempt');
+  await db.exec('reset role');
+};
+const board = async () => (await as<{ r: Card[] }>(ADMIN, 'select public.cv_waiting() as r'))[0]!.r;
+const approve = (id: string, seen: number, claude: number[] | null = null) => as(ADMIN, 'select public.cv_approve($1, $2, $3)', [id, seen, claude]);
+/** Every step of a card, one after the other. */
+const publish = async (id: string, seen: number) => {
+  await approve(id, seen);
+  for (const step of ['go_live', 'publish']) await as(ADMIN, `select public.cv_${step}($1)`, [id]);
+};
 const settled = async () => (await db.query<{ settled_at: Date | null }>('select settled_at from public.claude_requests where id = $1', [request])).rows[0]!.settled_at;
 
 beforeAll(async () => {
@@ -393,13 +413,48 @@ describe('the history', () => {
     expect((await cv(made)).status).toBe('trashed');
   });
 
+  test('puts what it did besides texts on the board, in review, through the same steps', async () => {
+    await call('rename_item', { request, kind: 'cv', id: ids.writer, name: 'Author' });
+    const [rename] = await did();
+    expect(await board()).toMatchObject([{ name: 'Author', ready_at: expect.any(String), approved_at: null, through_claude: true, is_code_changed: false }]);
+    await refused(() => approve(ids.writer, 1, []), /Someone changed Author while you were reading it/);
+    await approve(ids.writer, 1, [rename!.id]);
+    // One more thing nobody saw takes the approval off.
+    await call('edit_details', { request, kind: 'cv', id: ids.writer, details: { tags: ['x'] } });
+    expect(await board()).toMatchObject([{ ready_at: expect.any(String), approved_at: null }]);
+    await publish(ids.writer, 1);
+    expect(await board()).toEqual([]);
+    expect(await settled()).not.toBeNull();
+  });
+
+  test('takes the card off once all of it is reverted, but not while a text waits too', async () => {
+    await call('rename_item', { request, kind: 'cv', id: ids.writer, name: 'Author' });
+    await revert([(await last()).id]);
+    expect(await board()).toEqual([]);
+    await call('rename_item', { request, kind: 'cv', id: ids.designer, name: 'Artist' });
+    const rename = (await last()).id;
+    await call('save_edit', { request, kind: 'cv', id: ids.designer, edits: [{ old_text: 'Work', new_text: 'Jobs' }] });
+    await revert([rename]);
+    expect(await board()).toMatchObject([{ name: 'Designer', is_code_changed: true, ready_at: null }]);
+  });
+
+  test('keeps something new and something deleted on the board until it is published', async () => {
+    const made = madeId(await call('create_item', { request, kind: 'cv', name: 'New', content: 'One.' }));
+    await call('delete_item', { request, kind: 'cv', id: ids.writer });
+    expect((await board()).map(({ name }) => name)).toEqual(['New', 'Writer']);
+    await publish(made, 1);
+    await publish(ids.writer, 1);
+    expect(await board()).toEqual([]);
+    expect([(await cv(made)).status, (await cv(ids.writer)).status]).toEqual(['active', 'trashed']);
+  });
+
   test('settles as each thing is decided, and the request with the last one', async () => {
     await call('save_edit', { request, edits: [{ old_text: 'Work', new_text: 'Jobs' }] });
     await call('rename_item', { request, kind: 'cv', id: ids.writer, name: 'Author' });
-    await as(ADMIN, 'select public.cv_approve($1, 2)', [ids.designer]);
+    await publish(ids.designer, 2);
     expect((await did()).map(({ settled_at }) => settled_at !== null)).toEqual([true, false]);
     expect(await settled()).toBeNull();
-    await as(ADMIN, 'select public.claude_close($1)', [[(await last()).id]]);
+    await publish(ids.writer, 1);
     expect(await settled()).not.toBeNull();
     // It stays in the history, and can still be reverted.
     const [{ h }] = (await as<{ h: { done: { action: string }[] }[] }>(ADMIN, 'select public.claude_history() as h')) as [{ h: { done: { action: string }[] }[] }];

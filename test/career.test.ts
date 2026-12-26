@@ -66,7 +66,7 @@ const call = async (user: string, name: string, args: object = {}) => {
 };
 const approveAll = async () => {
   for (const { id, revision } of await as<{ id: string; revision: number }>(OWNER, `select id, revision from public.context_proposals where status = 'pending'`)) {
-    await as(OWNER, 'select public.context_approve($1, $2)', [id, revision], false);
+    for (const step of ['approve', 'go_live', 'publish']) await as(OWNER, `select public.context_${step}($1, $2)`, [id, revision], false);
   }
 };
 
@@ -135,7 +135,7 @@ describe('proposing', () => {
   test('an edit waits for the Owner, builds up, and then is the file', async () => {
     const edit = (user: string, waiting_revision: number, old_text: string, new_text: string) =>
       call(user, 'propose_edit', { path: 'projects/game.md', version: 1, waiting_revision, edits: [{ old_text, new_text }], why: `${old_text} was wrong` });
-    expect((await edit(ADMIN, 0, '2024', '2025')).text).toMatch(/until Roger approves/);
+    expect((await edit(ADMIN, 0, '2024', '2025')).text).toMatch(/until Roger publishes/);
     const { text } = await call(OWNER, 'read_files', { paths: ['projects/game.md'] });
     expect(text).toContain('(version 1) =====\nMade in 2024.');
     expect(text).toContain('waiting_revision 1): 2024 was wrong');
@@ -167,7 +167,7 @@ describe('proposing', () => {
 
   test('a declined proposal comes back with the answer, and a waiting one can be withdrawn', async () => {
     await call(ADMIN, 'propose_file', { path: 'new.md', version: 0, content: 'x', why: 'A new file' });
-    expect((await call(ADMIN, 'read_files', { paths: ['new.md'] })).text).toContain('(not approved yet)');
+    expect((await call(ADMIN, 'read_files', { paths: ['new.md'] })).text).toContain('(not published yet)');
     const [{ id }] = await as<{ id: string }>(OWNER, `select id from public.context_proposals where path = 'new.md'`);
     await as(OWNER, `select public.context_decline($1, 1, 'Not needed')`, [id], false);
     expect((await call(ADMIN, 'list_proposals')).text).toMatch(/^declined \| new\.md .+\n {2}A new file\n {2}Roger: Not needed/);

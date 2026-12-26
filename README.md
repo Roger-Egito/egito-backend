@@ -20,6 +20,7 @@ in the other.
 | `supabase/migrations/*_cvs.sql` | The panel's private CV library, for the Owner and Admins only |
 | `supabase/migrations/*_cv_site.sql` | A CV's PDF that replaces one on the site, as a change that says what it was made from |
 | `supabase/migrations/*_cv_review.sql` | The review of edits to a CV's code, which stays in the database |
+| `supabase/migrations/*_one_workflow.sql` | The same steps for CVs, letters, layouts, the context and what Claude does: approved, Going live, published |
 | `supabase/functions/portfolio` | The portfolio panel's Edge Function: reads the site, commits to `draft`, publishes |
 | `supabase/functions/wander-sheets` | Reads and writes Wander Data for Wander's Editor, so no Google token reaches the browser |
 | `supabase/functions/career` | The connector that gives Claude my career context, an MCP server over the tables of `*_context.sql` |
@@ -153,8 +154,8 @@ of those triggers, or its page only updates on a refresh.
 
 The files Claude reads before it writes about my work: facts, rules and past applications.
 They're in the database, so every device has the same ones. Admins read them and propose
-changes, in the panel or by asking Claude, and nothing changes until the Owner approves it in
-the panel. Moderators and editors can't see them.
+changes, in the panel or by asking Claude, and nothing changes until the Owner approves it, moves
+it to Going live and publishes it in the panel (`*_one_workflow.sql`). Moderators and editors can't see them.
 
 Claude reaches them through the `career` function. A connected app signs in as the person who
 added it, and the database holds it to these files and to the requests below: no other table,
@@ -172,6 +173,8 @@ small copy of it if it's a picture.
   action itself, so what can't be recorded doesn't happen. Nobody writes or deletes those rows
   directly. People revert through `claude_revert`, which Claude can't call, and which gives back
   the conflicts instead of going over what someone changed since. Texts are put back by the panel.
+- **Review:** each action puts what it changed on the board in Changes, a new name or a deletion
+  too, and is settled once that's published (`claude_track_item` in `*_one_workflow.sql`).
 - **Deleting** only marks: a CV or a layout goes to the trash, and a game becomes a saved change
   that a person publishes or discards. A layout in use can't go to the trash, whoever asks.
 - **Limits:** a CV that was sent only gets duplicated. A change to a layout has to name how many
