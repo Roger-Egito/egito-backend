@@ -131,6 +131,16 @@ describe('categories', () => {
     await refused(async () => put(layout, await category('Writer')), /check constraint/);
   });
 
+  test('each says which of the site\'s role pages its CVs link to', async () => {
+    const roles = async () => Object.fromEntries((await db.query<{ name: string; site_role: string | null }>('select name, site_role from public.cv_categories')).rows.map((row) => [row.name, row.site_role]));
+    expect(await roles()).toEqual({ General: null, Developer: 'developer', Designer: 'designer', Writer: 'writer' });
+    await as(ADMIN, `update public.cv_categories set site_role = 'writer' where name = 'General'`);
+    await as(ADMIN, `insert into public.cv_categories (name, icon, site_role) values ('Producer', 'pen', null)`);
+    expect(await roles()).toMatchObject({ General: 'writer', Producer: null });
+    // It goes into an address.
+    for (const role of ['', '/writer/', 'a?b', 'Writer']) await refused(() => as(ADMIN, 'update public.cv_categories set site_role = $1', [role]), /check constraint/);
+  });
+
   test('the open pages hear about it', async () => {
     const before = (await heard('cvs')).length;
     await as(ADMIN, `update public.cv_categories set icon = 'pen' where name = 'Writer'`);
@@ -412,6 +422,17 @@ describe('sent CVs', () => {
     await refused(() => db.query(`update public.cv_documents set content = 'x' where id = $1`, [cv]), /was sent/);
     await as(OWNER, `update public.cv_documents set name = 'Renamed', status = 'archived' where id = $1`, [cv]);
     expect((await doc(cv)).name).toBe('Renamed');
+  });
+
+  test('keep the role page they linked to, whatever happens to their type', async () => {
+    const type = (name: string) => as(OWNER, 'update public.cv_documents set category_id = (select id from public.cv_categories where name = $2) where id = $1', [cv, name]);
+    await type('Developer');
+    await freeze(ADMIN, 1);
+    expect((await doc(cv)).frozen_role).toBe('developer');
+    await as(OWNER, `update public.cv_categories set site_role = 'designer' where name = 'Developer'`);
+    await type('Writer');
+    expect((await doc(cv)).frozen_role).toBe('developer');
+    await refused(() => db.query(`update public.cv_documents set frozen_role = 'writer' where id = $1`, [cv]), /was sent/);
   });
 
   test('can be ones without a layout', async () => {
