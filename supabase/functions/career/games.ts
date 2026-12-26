@@ -1,7 +1,8 @@
 /**
  * The files behind a game: its page's fields, its address, and what making, copying or deleting
  * one does to them. A game is its page, its cover, maybe a clip and a folder of pictures, and a
- * place in the two lists of games. No Deno APIs, like server.ts.
+ * place in the two lists of games. The cover is the picture its page names in `img`, which can be
+ * any of the games' or the shared ones. No Deno APIs, like server.ts.
  *
  * The panel does the same for people: src/content/duplicate.ts and src/ui/GamesPage.tsx there.
  */
@@ -10,7 +11,12 @@ export const ORDER = `${GAMES}/order.json`;
 export const HERO = `${GAMES}/hero.json`;
 export const TAGS = 'src/config/tags.json';
 export const pageOf = (slug: string) => `${GAMES}/${slug}.mdx`;
-export const coverOf = (slug: string) => `${GAMES}/${slug}.webp`;
+/** Where the cover of a game that's made goes. The one a game has is what its page says (coverOf). */
+export const ownCoverOf = (slug: string) => `${GAMES}/${slug}.webp`;
+/** A picture's path in the repo, from how Claude or a page can say it. */
+export const pictureAt = (path: string) => `${GAMES}/${path.replace(/^(src\/content\/games\/|\.\/)/, '')}`;
+/** What `img` says for a picture, relative to the page. */
+export const imgOf = (picture: string) => `./${picture.slice(GAMES.length + 1)}`;
 const clipOf = (slug: string) => `${GAMES}/${slug}.mp4`;
 /** The folder of pictures any game can use, which isn't a game. */
 const SHARED = 'shared';
@@ -82,6 +88,18 @@ export class Games {
     return [...new Set([...this.draft.keys(), ...this.rows.keys()])].filter((path) => this.exists(path) && (path.startsWith(`${GAMES}/${slug}.`) || path.startsWith(`${GAMES}/${slug}/`)));
   }
 
+  /** The other games whose pages name a picture or clip of this one, on the draft or in a saved change. */
+  async usersOf(slug: string): Promise<string[]> {
+    const names = new RegExp(`(?<![a-z0-9_-])${slug}(?:/[a-z0-9_-]+)?\\.(?:webp|mp4)`);
+    const uses = async (other: string) => {
+      const sha = this.draft.get(pageOf(other));
+      return names.test((await this.text(pageOf(other))) ?? '') || (this.rows.has(pageOf(other)) && sha !== undefined && names.test(await this.read(sha)));
+    };
+    const others = (await this.slugs()).filter((other) => other !== slug);
+    const used = await Promise.all(others.map(uses));
+    return others.filter((_, index) => used[index]);
+  }
+
   copy(from: string, to: string): Copy {
     const row = this.rows.get(from);
     return { from, to, sha: row ? null : (this.draft.get(from) ?? null) };
@@ -137,7 +155,7 @@ export const slugFrom = (title: string) => title.normalize('NFD').replace(/[\u03
 
 export type Value = string | number | boolean | string[] | null;
 
-const WORDS = ['alt', 'video', 'game', 'gameDescription', 'team', 'blurb', 'summary', 'roles', 'description', 'urlSteam', 'urlItchIo', 'urlGooglePlay', 'madeBy', 'highlight'];
+const WORDS = ['img', 'alt', 'video', 'game', 'gameDescription', 'team', 'blurb', 'summary', 'roles', 'description', 'urlSteam', 'urlItchIo', 'urlGooglePlay', 'madeBy', 'highlight'];
 const DATES = ['startDate', 'endDate'];
 const LISTS = ['tags', 'sole'];
 const SWITCHES = ['teamFromCredits'];
@@ -148,7 +166,7 @@ export function wrongFields(details: Record<string, Value>, tags: string[]): str
   return Object.entries(details).flatMap(([field, value]) => {
     if (field === 'title') return ['The title changes with rename_item.'];
     if (!FIELDS.includes(field)) return [`"${field}" isn't a detail of a game. There are: ${FIELDS.join(', ')}.`];
-    if (value === null) return [];
+    if (value === null) return field === 'img' ? ['A game always has a cover, so img can only change to another picture.'] : [];
     if (LISTS.includes(field)) {
       if (!Array.isArray(value)) return [`${field} is a list.`];
       const unknown = value.filter((tag) => !tags.includes(tag));
@@ -173,27 +191,38 @@ export function withField(page: string, field: string, value: Value): string {
   return open + (old.test(fields) ? fields.replace(old, () => line) : fields + line) + rest;
 }
 
-export function titleOf(page: string, slug: string): string {
-  const value = /^title:[ \t]*(.*?)[ \t]*$/m.exec(/^---\n([\s\S]*?\n)---\n/.exec(page)?.[1] ?? '')?.[1] ?? '';
+/** What a field of a page says, when it's a text on one line. */
+function fieldOf(page: string, field: string): string {
+  const value = new RegExp(`^${field}:[ \\t]*(.*?)[ \\t]*$`, 'm').exec(/^---\n([\s\S]*?\n)---\n/.exec(page)?.[1] ?? '')?.[1] ?? '';
   try {
-    return (value.startsWith('"') ? (JSON.parse(value) as string) : value) || slug;
+    return value.startsWith('"') ? (JSON.parse(value) as string) : value;
   } catch {
     return value;
   }
 }
 
+export const titleOf = (page: string, slug: string) => fieldOf(page, 'title') || slug;
+
+/** The picture a page names as its cover, or null when it names none the games can have. */
+export function coverOf(page: string): string | null {
+  const img = fieldOf(page, 'img');
+  return /^\.\/(?:[a-z0-9-]+\/)?[a-z0-9_-]+\.webp$/.test(img) ? pictureAt(img) : null;
+}
+
 /** A new game's page, the way the panel starts one. */
-export const newPage = (title: string, slug: string, writeUp: string) => `---\ntitle: ${JSON.stringify(title)}\nimg: ./${slug}.webp\ntags: []\n---\n\n${writeUp.trim()}\n`;
+export const newPage = (title: string, slug: string, writeUp: string) => `---\ntitle: ${JSON.stringify(title)}\nimg: ${imgOf(ownCoverOf(slug))}\ntags: []\n---\n\n${writeUp.trim()}\n`;
 
 /** A page under a new title and address, and the pictures and clips to copy so the two games stay apart. */
 export function copyOf(games: Games, page: string, title: string, from: string, slug: string): { page: string; copies: Copy[] } {
   const own = /(<Media\b[^>]*?\s(?:image|video)=")([^"/]+)\/([^"]*)(?=")/g;
   const used = [...page.matchAll(own)].filter((match) => match[2] === from).map((match) => match[3]!);
   const copies = [...new Set(used)].map((file) => games.copy(`${GAMES}/${from}/${file}`, `${GAMES}/${slug}/${file}`));
-  copies.push(games.copy(coverOf(from), coverOf(slug)));
+  const cover = coverOf(page);
+  if (cover === null || !games.exists(cover)) throw new Error(`Nothing was copied. The cover of "${from}" isn't a picture in the portfolio's media. Give it one with edit_details first, as img.`);
+  copies.push(games.copy(cover, ownCoverOf(slug)));
   if (games.exists(clipOf(from))) copies.push(games.copy(clipOf(from), clipOf(slug)));
   return {
-    page: withField(withField(page, 'title', title), 'img', `./${slug}.webp`).replace(own, (whole, start: string, folder: string, file: string) => (folder === from ? `${start}${slug}/${file}` : whole)),
+    page: withField(withField(page, 'title', title), 'img', imgOf(ownCoverOf(slug))).replace(own, (whole, start: string, folder: string, file: string) => (folder === from ? `${start}${slug}/${file}` : whole)),
     copies: copies.filter(({ from }) => games.exists(from)),
   };
 }

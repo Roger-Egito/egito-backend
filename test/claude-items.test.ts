@@ -294,6 +294,42 @@ describe('games', () => {
     expect((await did()).every((action) => action.reverted_at)).toBe(true);
   });
 
+  test('get another cover by its path, in the details or the text, and only one that is there', async () => {
+    const img = async () => /^img: (.*)$/m.exec((await rows())['cobra.mdx']!)![1];
+    const cobra = { request, kind: 'post', id: 'cobra' };
+    await call('duplicate_item', { ...cobra, id: 'snake', name: 'Cobra' });
+    await call('edit_details', { ...cobra, details: { img: 'snake/a.webp' } });
+    expect(await img()).toBe('"./snake/a.webp"');
+    // However the path is written, and one that was only uploaded counts too.
+    for (const path of ['./cobra/a.webp', 'src/content/games/cobra/a.webp']) {
+      await call('edit_details', { ...cobra, details: { img: path } });
+      expect(await img()).toBe('"./cobra/a.webp"');
+    }
+    await call('save_edit', { ...cobra, edits: [{ old_text: 'img: "./cobra/a.webp"', new_text: 'img: ./shared/b.webp' }] });
+    expect(await img()).toBe('./shared/b.webp');
+
+    const before = await did();
+    for (const path of ['snake/none.webp', 'snake.mp4', '../../assets/banner.webp', 'https://x.com/a.webp']) await expect(call('edit_details', { ...cobra, details: { img: path } })).rejects.toThrow(/has to be a \.webp picture/);
+    await expect(call('edit_details', { ...cobra, details: { img: null } })).rejects.toThrow(/always has a cover/);
+    for (const new_text of ['img: ./nope.webp', 'alt: "x"']) await expect(call('save_edit', { ...cobra, edits: [{ old_text: 'img: ./shared/b.webp', new_text }] })).rejects.toThrow(/has to be a \.webp picture/);
+    await expect(call('create_item', { request, kind: 'post', name: 'New', content: 'x', cover: 'snake/a.webp', details: { img: 'snake/a.webp' } })).rejects.toThrow(/goes in cover/);
+    expect(await did()).toEqual(before);
+
+    // A copy takes the cover the page says, not the picture with the game's name.
+    await call('edit_details', { ...cobra, details: { img: 'snake/a.webp' } });
+    await call('duplicate_item', { ...cobra, name: 'Viper' });
+    expect(new TextDecoder().decode(objects.get(`portfolio-media/${GAMES}/viper.webp`) as Uint8Array)).toBe('snake picture');
+    await expect(call('duplicate_item', { ...cobra, id: 'chess', name: 'Checkers' })).rejects.toThrow(/cover of "chess" isn't a picture/);
+  });
+
+  test('stay while another game uses their pictures', async () => {
+    await call('edit_details', { request, kind: 'post', id: 'pong', details: { img: 'snake/a.webp' } });
+    await expect(call('delete_item', { request, kind: 'post', id: 'snake' })).rejects.toThrow(/Other games use its pictures or clips: pong/);
+    expect(Object.keys(await rows())).toEqual(['pong.mdx']);
+    await call('edit_details', { request, kind: 'post', id: 'pong', details: { img: 'pong.webp' } });
+    await call('delete_item', { request, kind: 'post', id: 'snake' });
+  });
+
   test('are renamed by their title and detailed by their fields, and nothing else on the page moves', async () => {
     await call('rename_item', { request, kind: 'post', id: 'snake', name: 'Snake: 2' });
     await call('edit_details', { request, kind: 'post', id: 'snake', details: { tags: ['solo'], startDate: null, urlSteam: 'https://x.com' } });

@@ -12,7 +12,7 @@ import type { WordLists } from '../portfolio/words.ts';
 import type { Draft } from './draft.ts';
 import { changeSets, checkEdit, type Edit, type Form, formOf, type Kind, wordsIn } from './edits.ts';
 import { factNotes } from './facts.ts';
-import { copyOf, coverOf, type Copy, Games, GAMES, newPage, type NewRow, pageOf, type Row, slugFrom, TAGS, titleOf, type Value, withField, wrongFields } from './games.ts';
+import { copyOf, coverOf, type Copy, Games, imgOf, newPage, type NewRow, ownCoverOf, pageOf, pictureAt, type Row, slugFrom, TAGS, titleOf, type Value, withField, wrongFields } from './games.ts';
 import { isJob, jobText } from './jobs.ts';
 import { commentsText, detailsText, editorOf, ENDING, HOW, isInPortfolio, IN_PORTFOLIO, itemText, listed, NOT_YET, nounOf, PANEL, SAVING, standing, where } from './texts.ts';
 
@@ -256,6 +256,12 @@ export function addRequestTools(server: McpServer, store: Requests, drawing = DR
   const refuse = (problems: string[]) => {
     if (problems.length) throw new Error(`Nothing was saved:\n${problems.map((problem) => `- ${problem}`).join('\n')}`);
   };
+  /** The site doesn't build with a cover that isn't there, so a page only changes to one that is. */
+  const checkCover = async (request: string, before: string, after: string) => {
+    const cover = coverOf(after);
+    if (cover === coverOf(before) || (cover !== null && (await gamesNow(request)).exists(cover))) return;
+    refuse(["The cover, which img says, has to be a .webp picture that's in the portfolio's media already, like \"./snake/win.webp\". If the person sent one that isn't there, ask them to add it on the panel's Media page."]);
+  };
   /** A name goes by the same rules as a text. */
   const checkName = (name: string, lists: WordLists) => refuse(checkEdit('layout', '', name, lists).stop.filter((problem) => !problem.startsWith('A bracket')));
   const goOn = '\nGo on, or call finish_request.';
@@ -270,6 +276,7 @@ export function addRequestTools(server: McpServer, store: Requests, drawing = DR
       if (!next || next.body === now.content) return reply('It says that already, so there was nothing to save.');
       const { stop, look } = checkEdit(formOf(now), now.content, next.body, lists, files);
       refuse(stop);
+      if (now.kind === 'post') await checkCover(request, now.content, next.body);
       const isSaved = await store.save(request, {
         kind: now.kind, id: now.id, version: now.version, body: next.body, updates: now.kind === 'post' ? null : next.updates,
         original: now.version === 'original' ? now.content : null, originalSha: now.version === 'original' ? now.sha : null, affected: of.affected, left: of.left, action: of.action ?? 'edit',
@@ -407,7 +414,7 @@ export function addRequestTools(server: McpServer, store: Requests, drawing = DR
   const name = z.string().trim().min(1).max(120);
   const details = z
     .record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.array(z.string()), z.null()]))
-    .describe('Of a CV: type and folder (their names, or null for none), tags (a list), template (true or false) and layout (the id of one). A cover letter is a CV made with a layout for letters, or with text_only true for one that is only words, for an email or a form. Of a game: the fields between the --- of its page, like tags, roles, startDate, summary or urlSteam, null to take one out. A layout has none');
+    .describe('Of a CV: type and folder (their names, or null for none), tags (a list), template (true or false) and layout (the id of one). A cover letter is a CV made with a layout for letters, or with text_only true for one that is only words, for an email or a form. Of a game: the fields between the --- of its page, like img (its cover, by the path of a picture in the media of the portfolio, like snake/win.webp), tags, roles, startDate, summary or urlSteam, null to take one out. A layout has none');
   const address = z.string().max(80).optional().describe("Only for a game: its address on the site, like hotel-77. Made from the name if it's left out");
 
   server.registerTool(
@@ -441,12 +448,13 @@ export function addRequestTools(server: McpServer, store: Requests, drawing = DR
       let page = '';
       await postRows(request, async (games) => {
         games.checkNew(slug);
-        const picture = `${GAMES}/${cover?.replace(/^(src\/content\/games\/|\.\/)/, '')}`;
-        if (!cover?.endsWith('.webp') || !games.exists(picture)) throw new Error("Nothing was made. A game needs a cover: a .webp picture that's in the portfolio's media already. If the person sent none, ask them for one with finish_request.");
+        const picture = pictureAt(cover ?? '');
+        if (!picture.endsWith('.webp') || !games.exists(picture)) throw new Error("Nothing was made. A game needs a cover: a .webp picture that's in the portfolio's media already. If the person sent none, ask them for one with finish_request.");
+        if ('img' in details) throw new Error('Nothing was made. The cover of a new game goes in cover, not in its details.');
         refuse(wrongFields(details, await tagsOf(games)));
         page = Object.entries(details).reduce((text, [field, value]) => withField(text, field, value), newPage(name, slug, content));
         refuse(checkEdit('post', '', page, lists).stop);
-        return { action: 'create', slug, title: name, rows: await games.making(slug, page, [coverOf(slug)]), copies: [games.copy(picture, coverOf(slug))] };
+        return { action: 'create', slug, title: name, rows: await games.making(slug, page, [ownCoverOf(slug)]), copies: [games.copy(picture, ownCoverOf(slug))] };
       }, left_to_do);
       return reply(`Made the game "${name}", with the id ${slug}. It's first in the order, and ${where(false)}: ${editorOf('post', slug)} ${NOT_YET}\n${await checked(request, 'post', slug, page, lists)}${goOn}`);
     },
@@ -456,7 +464,7 @@ export function addRequestTools(server: McpServer, store: Requests, drawing = DR
     'duplicate_item',
     {
       title: 'Copy a CV, a layout or a game',
-      description: 'Makes a copy of an item under a new name, with its details, pictures and files. The original stays as it is. It is also how to go on from a CV that was sent, which is locked. Change the copy afterward with save_edit and edit_details, by the id this gives.',
+      description: 'Makes a copy of an item under a new name, with its details, pictures and files. The original stays as it is. It is also how to go on from a CV that was sent, which is locked. Change the copy afterward with save_edit and edit_details, by the id this gives. A copied game has the same cover until edit_details gives it another one, as img.',
       inputSchema: z.object({ request, kind, id, name, address, left_to_do }),
       annotations: WRITES,
     },
@@ -511,7 +519,8 @@ export function addRequestTools(server: McpServer, store: Requests, drawing = DR
       if (kind === 'layout') throw new Error('Nothing was changed. A layout only has a name and its code. Use rename_item and save_edit.');
       if (kind === 'post') {
         refuse(wrongFields(details, await tagsOf(await gamesNow(request))));
-        return write(request, { kind, id, left: left_to_do, action: 'details' }, ({ content }) => ({ body: Object.entries(details).reduce((text, [field, value]) => withField(text, field, value), content), updates: null }));
+        const fields = typeof details.img === 'string' ? { ...details, img: imgOf(pictureAt(details.img)) } : details;
+        return write(request, { kind, id, left: left_to_do, action: 'details' }, ({ content }) => ({ body: Object.entries(fields).reduce((text, [field, value]) => withField(text, field, value), content), updates: null }));
       }
       const { own, layout } = cvDetails(details);
       if (Object.keys(own).length) await store.change(request, { kind, id, action: 'details', details: own, left: left_to_do });
@@ -533,6 +542,8 @@ export function addRequestTools(server: McpServer, store: Requests, drawing = DR
         await postRows(request, async (games) => {
           const page = games.exists(pageOf(id)) ? await games.text(pageOf(id)) : null;
           if (page === null) throw new Error(`Nothing was deleted. There's no game with the address "${id}".`);
+          const users = await games.usersOf(id);
+          if (users.length) throw new Error(`Nothing was deleted. Other games use its pictures or clips: ${users.join(', ')}. They need other ones first, and a person has to publish that.`);
           return { action: 'delete', slug: id, title: titleOf(page, id), rows: await games.deleting(id) };
         }, left_to_do);
       } else await store.change(request, { kind, id, action: 'delete', details: {}, left: left_to_do });
