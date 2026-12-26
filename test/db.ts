@@ -68,7 +68,7 @@ const SUPABASE_STAND_IN = `
   create function net.http_post(url text, body jsonb default '{}', params jsonb default '{}', headers jsonb default '{}', timeout_milliseconds int default 2000) returns bigint language sql as
     $$ insert into net.calls (url, headers) values (url, headers) returning id $$;
   create schema vault;
-  create table vault.decrypted_secrets (id uuid default gen_random_uuid(), name text unique, decrypted_secret text, description text);
+  create table vault.decrypted_secrets (id uuid default gen_random_uuid(), name text unique, description text not null default '', secret text, decrypted_secret text, key_id uuid, nonce bytea, created_at timestamptz not null default now(), updated_at timestamptz not null default now());
   create function vault.create_secret(new_secret text, new_name text default null, new_description text default '') returns uuid language sql as
     $$ insert into vault.decrypted_secrets (name, decrypted_secret, description) values (new_name, new_secret, new_description) returning id $$;
   create function vault.update_secret(secret_id uuid, new_secret text default null) returns void language sql as
