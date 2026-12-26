@@ -53,9 +53,9 @@ async function services(key: string, start: number) {
   for (;;) {
     const due = rows<DueService | null>(await supabase.rpc('discover_service', { key }));
     if (!due) return;
-    const { jobs, misses, used, searched, problem } = await readService(due, { fetch, now: Date.now }, start + LAST_SEARCH);
-    const added = rows<number>(await supabase.rpc('discover_service_read', { key, via: due.via, source: SERVICES[due.via]!.name, jobs, misses, used, searched, problem }));
-    console.log(JSON.stringify({ service: due.via, used, matched: jobs.length, added, problem }));
+    const { jobs, misses, used, searched, pending, problem } = await readService(due, { fetch, now: Date.now }, start + LAST_SEARCH);
+    const added = rows<number>(await supabase.rpc('discover_service_read', { key, via: due.via, source: SERVICES[due.via]!.name, jobs, misses, used, searched, problem, pending }));
+    console.log(JSON.stringify({ service: due.via, used, matched: jobs.length, added, started: pending.length, problem }));
   }
 }
 

@@ -332,13 +332,23 @@ The script hands over only what `jobalerts-noreply@linkedin.com` sent, and no ot
 
 #### Services that sell job posts
 
-TheirStack reads many sites, Indeed and LinkedIn among them. Fantastic Jobs, a tool on Apify, reads
-LinkedIn. `discover` asks both for the same four searches (`services.ts`): games companies or the titles
-of the filter, remote or in my country. What they give goes through the same filter.
+TheirStack reads many sites, Indeed and LinkedIn among them. Two tools on Apify read LinkedIn. `discover`
+searches for games companies and for the titles of the filter, remote and in my country (`services.ts`),
+and what they give goes through the same filter:
+
+- **TheirStack** gets all four searches.
+- **LinkedIn Jobs Scraper** gets the games companies, because its jobs cost the least. Its searches can
+  take longer than `discover` may wait, so one run starts them and a later one collects them (`pending`).
+- **Fantastic Jobs** gets the titles, because it takes all of them in one search.
+
+The two on Apify share one key (`key_of`) and Apify's free $5 a month, so they don't get the same search.
 
 Each one needs a free account **without a card**, so it can't charge, and its key in the panel's
-Services view. The key goes to Vault. A month's jobs are spread over its days, and both stop at the
+Services view. The key goes to Vault. A month's jobs are spread over its days, and each stops at the
 limit in the panel. Every job they give counts, even one that was known already.
+
+`job_people` has who posted a job that matched, when the service says so. It's for writing to them by
+hand, and nothing here sends anything.
 
 #### Comparing the sources
 

@@ -1,5 +1,5 @@
 /**
- * Where jobs are found: the two services that sell job posts, every source of a job, the jobs that
+ * Where jobs are found: the services that sell job posts, every source of a job, the jobs that
  * didn't pass the filter, and who rejected one. Every job, company and person here is made up, and
  * the answers of the services have the fields their docs say.
  */
@@ -18,7 +18,7 @@ const RULES: Rules = {
   years: 5,
 };
 const NOW = new Date('2026-12-26T12:00:00Z');
-const due = (over: Partial<DueService> = {}): DueService => ({ via: 'theirstack', key: 'k'.repeat(30), limit: 350, usedMonth: 0, usedToday: 0, searched: {}, rules: RULES, fields: {}, ...over });
+const due = (over: Partial<DueService> = {}): DueService => ({ via: 'theirstack', key: 'k'.repeat(30), limit: 350, usedMonth: 0, usedToday: 0, searched: {}, pending: [], rules: RULES, fields: {}, ...over });
 interface Call {
   url: string;
   auth: string;
@@ -28,7 +28,7 @@ interface Call {
 function service(...answers: (object | Response)[]) {
   const calls: Call[] = [];
   const fetch = async (url: string, init: RequestInit) => {
-    calls.push({ url, auth: (init.headers as Record<string, string>).Authorization!, body: JSON.parse(init.body as string) });
+    calls.push({ url, auth: (init.headers as Record<string, string>).Authorization!, body: JSON.parse((init.body as string) ?? '{}') });
     const answer = answers.shift() ?? (url.includes('apify') ? [] : { data: [] });
     return answer instanceof Response ? answer : Response.json(answer);
   };
@@ -36,8 +36,9 @@ function service(...answers: (object | Response)[]) {
 }
 const LATER = NOW.getTime() + 60_000;
 
-const theirs = (id: number, over = {}) => ({ id, job_title: 'Tester', company: 'Old Name', company_object: { name: 'Tidepool', industry_id: 109 }, url: `https://board.test/${id}`, final_url: `https://tidepool.test/${id}`, source_url: `https://uk.indeed.com/viewjob?jk=${id}`, locations: [{ display_name: 'Coral City, Norway' }], remote: false, date_posted: '2026-12-25', salary_string: '', description: 'We make games.', ...over });
-const fantastic = (id: number, over = {}) => ({ id, title: 'Tester', organization: 'Tidepool', url: `https://no.linkedin.com/jobs/view/tester-${id}?trk=x`, locations_normalized: ['Oslo, Norway'], location_type: null, date_posted: '2026-12-26T01:00:00', description_text: 'We make games.', org_linkedin_industry: 'Computer Games', ai_salary_min_value: 10, ai_salary_max_value: 20, ai_salary_currency: 'NOK', ai_salary_unit_text: 'HOUR', ...over });
+const theirs = (id: number, over = {}) => ({ id, job_title: 'Tester', company: 'Old Name', company_object: { name: 'Tidepool', industry_id: 109 }, url: `https://board.test/${id}`, final_url: `https://tidepool.test/${id}`, source_url: `https://uk.indeed.com/viewjob?jk=${id}`, locations: [{ display_name: 'Coral City, Norway' }], remote: false, date_posted: '2026-12-25', salary_string: '', description: 'We make games.', hiring_team: [{ full_name: 'Ana Reef', linkedin_url: 'https://www.linkedin.com/in/ana-reef', role: 'Producer' }, { full_name: 'No Page' }], ...over });
+const fantastic = (id: number, over = {}) => ({ id, title: 'Tester', organization: 'Tidepool', url: `https://no.linkedin.com/jobs/view/tester-${id}?trk=x`, locations_normalized: ['Oslo, Norway'], location_type: null, date_posted: '2026-12-26T01:00:00', description_text: 'We make games.', org_linkedin_industry: 'Computer Games', ai_salary_min_value: 10, ai_salary_max_value: 20, ai_salary_currency: 'NOK', ai_salary_unit_text: 'HOUR', recruiter_name: 'Ana Reef', recruiter_url: 'https://no.linkedin.com/in/ana-reef', recruiter_title: null, ...over });
+const bebity = (id: number, over = {}) => ({ id: String(id), title: 'Tester', companyName: 'Tidepool', location: 'Oslo, Norway', workType: 'On-site', jobUrl: `https://www.linkedin.com/jobs/view/tester-at-tidepool-${id}?refId=x`, applyUrl: `https://tidepool.test/${id}`, publishedAt: '2026-12-26', salary: '', description: 'We make games.', posterFullName: 'Ana Reef', posterProfileUrl: 'https://no.linkedin.com/in/ana-reef', ...over });
 
 describe('the services', () => {
   test('TheirStack is asked for the titles and places of the filter, only what came after the last time', async () => {
@@ -48,22 +49,54 @@ describe('the services', () => {
     expect(games).toMatchObject({ url: 'https://api.theirstack.com/v1/jobs/search', auth: `Bearer ${'k'.repeat(30)}` });
     expect(games.body).toEqual({ discovered_at_gte: '2026-12-26T09:00:00', limit: 25, industry_id_or: [109, 3131], workplace_types_or: ['remote'], job_title_pattern_not: ['\\bartist', '\\bc\\+\\+\\b'] });
     expect(calls.find(({ body }) => 'job_title_pattern_or' in body && 'job_country_code_or' in body)!.body).toEqual({ discovered_at_gte: '2026-12-25T12:00:00', limit: 25, job_country_code_or: ['NO'], job_title_pattern_or: ['\\btester\\b', '\\bgame design'], job_title_pattern_not: ['\\bartist'] });
-    expect(read).toMatchObject({ used: 2, problem: null, jobs: [{ title: 'Tester', company: 'Tidepool', url: 'https://tidepool.test/1', seenAt: 'https://uk.indeed.com/viewjob?jk=1', place: 'Coral City, Norway', reach: 'open', alert: true }], misses: [{ title: 'Artist', url: 'https://uk.indeed.com/viewjob?jk=2', reason: 'title' }] });
+    expect(read).toMatchObject({ used: 2, problem: null, jobs: [{ title: 'Tester', company: 'Tidepool', url: 'https://tidepool.test/1', seenAt: 'https://uk.indeed.com/viewjob?jk=1', place: 'Coral City, Norway', reach: 'open', alert: true, people: [{ name: 'Ana Reef', url: 'https://www.linkedin.com/in/ana-reef', role: 'Producer' }] }], misses: [{ title: 'Artist', url: 'https://uk.indeed.com/viewjob?jk=2', reason: 'title' }] });
     expect(Object.keys(read.searched)).toHaveLength(4);
   });
-  test('Fantastic Jobs gets the same searches, and a cap on what a run can cost', async () => {
+  test('Fantastic Jobs only looks for the titles, with a cap on what a run can cost', async () => {
     const { calls, world } = service([fantastic(5)]);
     const read = await readService(due({ via: 'fantastic', limit: 7500 }), world, LATER);
-    const games = calls.find(({ body }) => 'industryFilter' in body && 'locationSearch' in body)!;
-    expect(games.url).toBe('https://api.apify.com/v2/acts/fantastic-jobs~advanced-linkedin-job-search-api/run-sync-get-dataset-items?maxTotalChargeUsd=0.510');
-    expect(games.body).toEqual({ timeRange: '24h', limit: 100, descriptionType: 'text', industryFilter: ['Computer Games'], locationSearch: ['Norway'], titleExclusionSearch: ['artist:*', 'c++'] });
-    expect(read.jobs).toMatchObject([{ company: 'Tidepool', url: 'https://no.linkedin.com/jobs/view/tester-5', place: 'Oslo, Norway', pay: '10 to 20 NOK per hour', reach: 'open' }]);
+    expect(calls).toHaveLength(2);
+    const home = calls.find(({ body }) => 'locationSearch' in body)!;
+    expect(home.url).toBe('https://api.apify.com/v2/acts/fantastic-jobs~advanced-linkedin-job-search-api/run-sync-get-dataset-items?maxTotalChargeUsd=0.510');
+    expect(home.body).toEqual({ timeRange: '24h', limit: 100, descriptionType: 'text', locationSearch: ['Norway'], titleSearch: ['tester', 'game design:*'], titleExclusionSearch: ['artist:*'] });
+    expect(read.jobs).toMatchObject([{ company: 'Tidepool', url: 'https://www.linkedin.com/jobs/view/5', place: 'Oslo, Norway', pay: '10 to 20 NOK per hour', reach: 'open', people: [{ name: 'Ana Reef', url: 'https://www.linkedin.com/in/ana-reef', role: '' }] }]);
+  });
+  test('the LinkedIn Jobs Scraper starts its searches, and collects them later', async () => {
+    const start = service({ data: { id: 'run1' } }, { data: { id: 'run2' } });
+    const first = await readService(due({ via: 'bebity', limit: 1550, searched: { 'games home': '2026-12-20T12:00:00.000Z', 'games remote': '2026-12-25T11:59:00.000Z' } }), start.world, LATER);
+    // Twice a day's share of 50, half for each.
+    const home = start.calls.find(({ body }) => 'locations' in body)!;
+    expect(home.url).toBe('https://api.apify.com/v2/acts/bebity~linkedin-jobs-scraper/runs?maxTotalChargeUsd=0.0800&timeout=900');
+    expect(home.body).toEqual({ industry: ['109', '3131'], publishedAt: 'r604800', rows: 50, locations: ['Norway'] });
+    expect(start.calls.find((call) => call !== home)!.body).toEqual({ industry: ['109', '3131'], publishedAt: 'r86400', rows: 50, workTypes: ['2'] });
+    expect(first).toMatchObject({ used: 0, jobs: [], searched: {}, problem: null, pending: [{ run: 'run1', at: NOW.toISOString() }, { run: 'run2' }] });
+
+    const pending = [{ name: 'games home', run: 'run1', at: '2026-12-26T11:58:00.000Z' }, { name: 'games remote', run: 'run2', at: '2026-12-26T11:58:00.000Z' }];
+    const later = service({ data: { status: 'SUCCEEDED', defaultDatasetId: 'set1' } }, [bebity(5), bebity(6, { title: 'Artist' }), bebity(7, { applyUrl: '' })], { data: { status: 'RUNNING' } });
+    const second = await readService(due({ via: 'bebity', pending }), later.world, LATER);
+    expect(later.calls.map(({ url }) => url)).toEqual(['https://api.apify.com/v2/actor-runs/run1', 'https://api.apify.com/v2/datasets/set1/items?format=json&clean=true', 'https://api.apify.com/v2/actor-runs/run2']);
+    expect(second).toMatchObject({ used: 3, searched: { 'games home': '2026-12-26T11:58:00.000Z' }, pending: [{ run: 'run2' }], problem: null, misses: [{ title: 'Artist' }] });
+    expect(second.jobs).toMatchObject([
+      { url: 'https://tidepool.test/5', seenAt: 'https://www.linkedin.com/jobs/view/5', reach: 'open', people: [{ name: 'Ana Reef', url: 'https://www.linkedin.com/in/ana-reef' }] },
+      { url: 'https://www.linkedin.com/jobs/view/7' },
+    ]);
+  });
+  test('a search that fails keeps what it found, and one that never ends is dropped', async () => {
+    const at = (time: string) => due({ via: 'bebity', pending: [{ name: 'games home', run: 'run1', at: time }] });
+    const failed = await readService(at('2026-12-26T11:58:00Z'), service({ data: { status: 'FAILED', defaultDatasetId: 'set1' } }, [bebity(5)]).world, LATER);
+    expect(failed).toMatchObject({ used: 1, jobs: [{ title: 'Tester' }], searched: {}, pending: [], problem: "LinkedIn Jobs Scraper's search ended with FAILED" });
+    const down = () => service(new Response('', { status: 503 })).world;
+    expect(await readService(at('2026-12-26T11:58:00Z'), down(), LATER)).toMatchObject({ pending: [{ run: 'run1' }], problem: 'LinkedIn Jobs Scraper answered 503' });
+    expect(await readService(at('2026-12-26T10:00:00Z'), down(), LATER)).toMatchObject({ pending: [], problem: 'LinkedIn Jobs Scraper answered 503' });
+    expect(await readService(at('2026-12-26T10:00:00Z'), service({ data: { status: 'RUNNING' } }).world, LATER)).toMatchObject({ pending: [], problem: "LinkedIn Jobs Scraper didn't finish a search in an hour" });
   });
   test('spreads the month over its days, and never goes over it', async () => {
     expect(leftToday({ limit: 350, usedMonth: 0, usedToday: 0 }, new Date('2026-12-01T00:00:00Z'))).toBe(12);
     expect(leftToday({ limit: 350, usedMonth: 12, usedToday: 12 }, new Date('2026-12-01T20:00:00Z'))).toBe(0);
     expect(leftToday({ limit: 350, usedMonth: 340, usedToday: 0 }, new Date('2026-12-31T00:00:00Z'))).toBe(10);
     expect(leftToday({ limit: 350, usedMonth: 360, usedToday: 0 }, NOW)).toBe(0);
+    // Started late in the month, it doesn't use the whole month in a few days.
+    expect(leftToday({ limit: 310, usedMonth: 5, usedToday: 5 }, NOW)).toBe(15);
     const { calls, world } = service();
     await readService(due({ usedMonth: 350 }), world, LATER);
     // Fewer than Fantastic Jobs can be asked for.
@@ -72,7 +105,7 @@ describe('the services', () => {
   });
   test('asks for no more than what is left as it goes', async () => {
     const { calls, world } = service({ data: [theirs(1), theirs(2)] }, { data: [theirs(3)] });
-    const read = await readService(due({ limit: 18 }), world, LATER);
+    const read = await readService(due({ limit: 93, usedMonth: 75 }), world, LATER);
     expect(calls.map(({ body }) => body.limit)).toEqual([1, 1]);
     expect(read.used).toBe(3);
   });
@@ -83,6 +116,7 @@ describe('the services', () => {
     expect([read.jobs.length, Object.keys(read.searched).length]).toEqual([1, 1]);
     expect((await readService(due(), service(new Response('no', { status: 401 })).world, LATER)).problem).toBe("TheirStack doesn't take the key");
     expect((await readService(due(), service(Response.json({ error: { message: 'Bad words' } }, { status: 400 })).world, LATER)).problem).toBe('TheirStack answered 400: Bad words');
+    expect((await readService(due(), service(Response.json({ error: { message: 'Limit exceeded' } }, { status: 403 })).world, LATER)).problem).toBe('TheirStack answered 403: Limit exceeded');
     expect((await readService(due(), service({ strange: true }).world, LATER)).problem).toContain("didn't answer as expected");
   });
   test('stops in time, and needs a country', async () => {
@@ -104,8 +138,8 @@ describe('the database', () => {
   const facts = (user = OWNER) => runAs<{ id: string; title: string; finds: { via: string; url: string }[]; rejected_by: string | null; status: string; is_applied: boolean; applied_by: string | null }>(db, user, 'select * from public.job_facts order by title');
   const job = (over = {}) => ({ company: 'Tidepool', title: 'Tester', url: 'https://tidepool.test/1', place: 'Norway', text: '', reach: 'open', why: '', warnings: [], alert: false, ...over });
   const missed = (over = {}) => ({ company: 'Tidepool', title: 'Artist', url: 'https://tidepool.test/9', place: 'Oslo', reason: 'title', why: 'x', ...over });
-  const read = async (via: string, jobs: object[], misses: object[] = [], used = jobs.length, problem: string | null = null, searched = {}) =>
-    (await runAsService<{ n: number }>(db, 'select public.discover_service_read($1, $2, $3, $4, $5, $6, $7, $8) as n', [key, via, via, JSON.stringify(jobs), JSON.stringify(misses), used, JSON.stringify(searched), problem]))[0]!.n;
+  const read = async (via: string, jobs: object[], misses: object[] = [], used = jobs.length, problem: string | null = null, searched = {}, pending: object[] = []) =>
+    (await runAsService<{ n: number }>(db, 'select public.discover_service_read($1, $2, $3, $4, $5, $6, $7, $8, $9) as n', [key, via, via, JSON.stringify(jobs), JSON.stringify(misses), used, JSON.stringify(searched), problem, JSON.stringify(pending)]))[0]!.n;
   const next = async () => (await runAsService<{ got: DueService | null }>(db, 'select public.discover_service($1) as got', [key]))[0]!.got;
 
   beforeAll(async () => {
@@ -118,7 +152,7 @@ describe('the database', () => {
     await db.exec(`truncate public.jobs, public.job_boards, public.job_misses cascade; truncate net.calls;
       update public.job_search set rules = '${JSON.stringify(RULES)}', function_url = 'https://project.test/discover', is_on = true;
       insert into public.job_boards (system, slug, name, next_at) values ('lever', 'tidepool', 'Tidepool', 'infinity');
-      update public.job_services set has_key = false, is_on = false, used_month = 0, used_today = 0, used_on = current_date, searched = '{}', next_at = '-infinity', read_at = null, error = null;`);
+      update public.job_services set has_key = false, is_on = false, used_month = 0, used_today = 0, used_on = current_date, searched = '{}', pending = '[]', next_at = '-infinity', read_at = null, error = null;`);
   });
 
   test('keeps every source of a job, the first one first', async () => {
@@ -174,6 +208,32 @@ describe('the database', () => {
     expect(await runAs(db, OWNER, `select error, read_at from public.job_services where via = 'theirstack'`)).toEqual([{ error: 'Broke after', read_at: null }]);
     await db.exec(`update public.job_services set next_at = now(), used_on = current_date - 40`);
     expect(await next()).toMatchObject({ usedMonth: 0, usedToday: 0 });
+  });
+  test('searches that were started are collected soon, and the next ones start a day after them', async () => {
+    await runAs(db, OWNER, 'select public.job_service_connect($1, $2)', ['bebity', 'some-key-aaaaaaaaaaaaaaa']);
+    // Both on Apify have the key, and only the one that was connected is on.
+    expect(await runAs(db, OWNER, `select via, has_key, is_on from public.job_services order by via`)).toEqual([{ via: 'bebity', has_key: true, is_on: true }, { via: 'fantastic', has_key: true, is_on: false }, { via: 'theirstack', has_key: false, is_on: false }]);
+    const when = () => one<{ minutes: number; read: boolean }>(`select round(extract(epoch from next_at - started_at) / 60)::int as minutes, read_at is not null as read from public.job_services where via = 'bebity'`);
+    const run = { name: 'games home', run: 'run1', at: '2026-12-26T09:00:00Z' };
+    expect(await next()).toMatchObject({ via: 'bebity', key: 'some-key-aaaaaaaaaaaaaaa', limit: 1800, pending: [] });
+    await read('bebity', [], [], 0, null, {}, [run]);
+    expect(await when()).toEqual({ minutes: 1, read: false });
+    expect(await next()).toBeNull();
+    await db.exec(`update public.job_services set next_at = now(), started_at = started_at - interval '10 minutes'`);
+    expect(await next()).toMatchObject({ pending: [run] });
+    expect(await when()).toEqual({ minutes: 15, read: false });
+    await read('bebity', [job()], [], 1, null, { 'games home': run.at });
+    expect(await when()).toEqual({ minutes: 1439, read: true });
+    await db.exec(`update public.job_services set next_at = now()`);
+    expect(await next()).toMatchObject({ pending: [], usedMonth: 1, searched: { 'games home': run.at } });
+  });
+  test('keeps who posted a job, from every source, once', async () => {
+    const people = (...urls: string[]) => ({ people: urls.map((url) => ({ name: 'Ana Reef', url, role: 'Producer' })) });
+    await read('theirstack', [job(people('https://www.linkedin.com/in/ana-reef', 'javascript:alert(1)'))]);
+    await read('bebity', [job(people('https://www.linkedin.com/in/ana-reef', 'https://www.linkedin.com/in/bo'))]);
+    const got = async (user: string) => runAs<{ people: object[] }>(db, user, 'select people from public.job_facts');
+    expect(await got(ADMIN)).toEqual([{ people: [{ name: 'Ana Reef', role: 'Producer', url: 'https://www.linkedin.com/in/ana-reef' }, { name: 'Ana Reef', role: 'Producer', url: 'https://www.linkedin.com/in/bo' }] }]);
+    expect(await runAs(db, EDITOR, 'select * from public.job_people')).toEqual([]);
   });
   test('only the Owner sees and changes the services, and nobody reads a key back', async () => {
     await runAs(db, OWNER, 'select public.job_service_connect($1, $2)', ['fantastic', 'some-key-aaaaaaaaaaaaaaa']);

@@ -9,9 +9,11 @@ export interface CompanyJob extends Listed {
   kind?: string;
   /** Where the source found it, when the job itself is somewhere else. */
   seenAt?: string;
+  /** Who posted it, with their LinkedIn page. */
+  people?: { name: string; url: string; role: string }[];
 }
 export interface Sorted {
-  jobs: (FoundJob & Pick<CompanyJob, 'company' | 'seenAt'>)[];
+  jobs: (FoundJob & Pick<CompanyJob, 'company' | 'seenAt' | 'people'>)[];
   misses: (MissedJob & Pick<CompanyJob, 'company'>)[];
 }
 
@@ -19,10 +21,10 @@ export interface Sorted {
 export function sortJobs(found: CompanyJob[], { rules, fields }: { rules: Rules; fields: Record<string, string> }, warned: string[] = []): Sorted {
   const sorted: Sorted = { jobs: [], misses: [] };
   for (const job of found) {
-    const { company, title, url, place, posted, pay, text = '', seenAt } = job;
+    const { company, title, url, place, posted, pay, text = '', seenAt, people } = job;
     const verdict = judge(job, fields[company.trim().toLowerCase()] ?? job.kind ?? 'other', rules);
     if ('reason' in verdict) sorted.misses.push({ company, title, url: seenAt ?? url, place, ...verdict });
-    else sorted.jobs.push({ company, title, url, place, posted, pay, text, seenAt, reach: verdict.reach, why: verdict.why, warnings: [...verdict.warnings, ...warned], alert: verdict.ping });
+    else sorted.jobs.push({ company, title, url, place, posted, pay, text, seenAt, people, reach: verdict.reach, why: verdict.why, warnings: [...verdict.warnings, ...warned], alert: verdict.ping });
   }
   return sorted;
 }
