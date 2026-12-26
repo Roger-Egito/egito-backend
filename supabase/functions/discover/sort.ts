@@ -21,10 +21,10 @@ export interface Sorted {
 export function sortJobs(found: CompanyJob[], { rules, fields }: { rules: Rules; fields: Record<string, string> }, warned: string[] = []): Sorted {
   const sorted: Sorted = { jobs: [], misses: [] };
   for (const job of found) {
-    const { company, title, url, place, posted, pay, text = '', seenAt, people } = job;
+    const { company, title, url, place, posted, edited, pay, text = '', seenAt, people } = job;
     const verdict = judge(job, fields[company.trim().toLowerCase()] ?? job.kind ?? 'other', rules);
-    if ('reason' in verdict) sorted.misses.push({ company, title, url: seenAt ?? url, place, ...verdict });
-    else sorted.jobs.push({ company, title, url, place, posted, pay, text, seenAt, people, reach: verdict.reach, why: verdict.why, warnings: [...verdict.warnings, ...warned], alert: verdict.ping });
+    if ('reason' in verdict) sorted.misses.push({ company, title, url: seenAt ?? url, place, posted, edited, ...verdict });
+    else sorted.jobs.push({ company, title, url, place, posted, edited, pay, text, seenAt, people, reach: verdict.reach, why: verdict.why, warnings: [...verdict.warnings, ...warned], alert: verdict.ping });
   }
   return sorted;
 }

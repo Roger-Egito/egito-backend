@@ -31,6 +31,8 @@ in the other.
 | `supabase/migrations/*_job_alerts.sql` | Who gets an email about new jobs, and what goes in the next one |
 | `supabase/migrations/*_linkedin_alerts.sql` | When LinkedIn's own alert emails are read, and what came of it |
 | `supabase/migrations/*_job_sources.sql` | Every source that had each job, the jobs that didn't match, and the services that sell job posts |
+| `supabase/migrations/*_job_dates.sql` | When each job was posted and last edited |
+| `supabase/migrations/*_job_times.sql` | When each source is read, the quiet time, and searches started by hand |
 | `supabase/migrations/*_owner_emails.sql` | Only the Owner sees people's email addresses |
 | `supabase/functions/portfolio` | The portfolio panel's Edge Function: reads the site, commits to `draft`, publishes |
 | `supabase/functions/wander-sheets` | Reads and writes Wander Data for Wander's Editor, so no Google token reaches the browser |
@@ -296,6 +298,22 @@ npx supabase db query --remote -f <the private file with the boards, the rules a
 
 Nothing is read until that file is loaded, once. After that, the panel's Jobs page changes all of it.
 
+#### When each source is read
+
+`job_times` has a row for each source: the studios' boards, LinkedIn's emails and each service. All times
+are Brazil's (`job_local`), and so is the day a service's share is counted by.
+
+- **First and last run.** The boards and the emails are read every 10 minutes between them (`job_is_open`).
+  A service runs at the first one and then at each step after it, up to the last (`job_is_time`). A run
+  that was missed starts as soon as it can. Without times, it's all day.
+- **Quiet time** (`job_search.quiet_from`). No run starts in it. A search that already started is still
+  collected.
+- **By hand** (`job_search_now`). It runs in the quiet time too, counts toward the limits and leaves the
+  day's runs as they are. What came of it is in `job_times.result`.
+
+`job_set_times` and `job_set_quiet` refuse a first or last run inside the quiet time, and a last run that
+isn't one of the steps. A change only counts for the runs after it, so it never starts one.
+
 #### Emails about them
 
 At the end of each run, the jobs waiting for an alert go out in one email (`discover_alert`, `alerts.ts`),
@@ -357,6 +375,14 @@ hand, and nothing here sends anything.
 `job_finds` has every source that had a job, and when, not only the first. A job is the same one when the
 address is, or the company and the title within 60 days. The panel's job analytics read `job_facts` and
 `job_miss_counts`, which only show what the reader may see.
+
+#### When a post was posted and edited
+
+`posted_at` is the earliest day any source gives, and `edited_at` the last edit. Every job board and
+service says when a post went up. LinkedIn's emails don't, so those jobs get it from the next source that
+has them. Only Greenhouse and Recruitee say when a post was edited. A board's list has it for every post,
+so each reading saves the ones edited since the last (`job_boards.dated_at`, `discover_dates`), also for
+the jobs that didn't match.
 
 ## License
 

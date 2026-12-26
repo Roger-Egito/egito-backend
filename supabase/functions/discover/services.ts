@@ -8,6 +8,7 @@
  * https://apify.com/bebity/linkedin-jobs-scraper
  * https://docs.apify.com/api/v2
  */
+import { date } from './boards.ts';
 import type { Rules } from './filter.ts';
 import type { World } from './run.ts';
 import { type CompanyJob, type Sorted, sortJobs } from './sort.ts';
@@ -25,6 +26,8 @@ export interface DueService {
   limit: number;
   usedMonth: number;
   usedToday: number;
+  /** The day it is in Brazil, like 2026-12-26. The database counts by the same one. */
+  today: string;
   /** When each search was last read. */
   searched: Record<string, string>;
   pending: Pending[];
@@ -36,6 +39,8 @@ export interface ServiceRead extends Sorted {
   searched: Record<string, string>;
   pending: Pending[];
   problem: string | null;
+  /** Why it looked for nothing, for whoever asked for the search. */
+  note: string | null;
 }
 
 interface Search {
@@ -113,7 +118,7 @@ export const SERVICES: Record<string, Service> = {
         // deno-lint-ignore no-explicit-any
         place: (job.locations ?? []).map((place: any) => place.display_name).filter(Boolean).join('; ') || (job.location ?? ''),
         remote: job.remote ?? false,
-        posted: job.date_posted ?? undefined,
+        posted: date(job.date_posted),
         pay: job.salary_string ?? undefined,
         text: job.description ?? '',
         kind: GAMES_CODES.includes(job.company_object?.industry_id) ? 'games' : undefined,
@@ -150,7 +155,7 @@ export const SERVICES: Record<string, Service> = {
           url: linkedInJob(job.url),
           place: (job.locations_normalized ?? []).join('; '),
           remote: job.location_type === 'TELECOMMUTE' || /^Remote/.test(job.ai_work_arrangement ?? ''),
-          posted: job.date_posted ?? undefined,
+          posted: date(job.date_posted),
           pay: low ? `${low}${high ? ` to ${high}` : ''} ${job.ai_salary_currency ?? ''} ${job.ai_salary_unit_text ? `per ${job.ai_salary_unit_text.toLowerCase()}` : ''}`.replace(/\s+/g, ' ').trim() : undefined,
           text: job.description_text ?? '',
           kind: kindOf(job.org_linkedin_industry),
@@ -186,7 +191,7 @@ export const SERVICES: Record<string, Service> = {
           seenAt,
           place: job.location ?? '',
           remote: job.workType === 'Remote',
-          posted: job.publishedAt ?? undefined,
+          posted: date(job.publishedAt),
           pay: job.salary ?? undefined,
           text: job.description ?? '',
           // The search is by industry, but LinkedIn changes what its search takes.
@@ -213,9 +218,10 @@ export function countryOf(home: string[]): Search['home'] | null {
  * What's left of today, so the month's jobs last the month. A day can use what earlier ones left, up
  * to twice its share, since a service's own month can start on another day than ours.
  */
-export function leftToday({ limit, usedMonth, usedToday }: Pick<DueService, 'limit' | 'usedMonth' | 'usedToday'>, now: Date): number {
-  const days = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 0)).getUTCDate();
-  const share = Math.min(Math.ceil((limit - usedMonth + usedToday) / (days - now.getUTCDate() + 1)), 2 * Math.ceil(limit / days));
+export function leftToday({ limit, usedMonth, usedToday, today }: Pick<DueService, 'limit' | 'usedMonth' | 'usedToday' | 'today'>): number {
+  const [year, month, day] = today.split('-').map(Number) as [number, number, number];
+  const days = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  const share = Math.min(Math.ceil((limit - usedMonth + usedToday) / (days - day + 1)), 2 * Math.ceil(limit / days));
   return Math.max(0, Math.min(limit - usedMonth, share - usedToday));
 }
 
@@ -277,7 +283,8 @@ export async function readService(due: DueService, world: Pick<World, 'fetch' | 
   const keep = (jobs: CompanyJob[]) => jobs.forEach((job) => job.title && job.company && job.url && found.set(job.id, job));
   let used = 0;
   const pending: Pending[] = [];
-  const end = (problem: string | null): ServiceRead => ({ ...sortJobs([...found.values()], due), used, searched, pending, problem });
+  let note: string | null = null;
+  const end = (problem: string | null): ServiceRead => ({ ...sortJobs([...found.values()], due), used, searched, pending, problem, note });
   if (due.pending.length) {
     const got = await collect(service, due, world);
     keep(got.jobs);
@@ -289,12 +296,13 @@ export async function readService(due: DueService, world: Pick<World, 'fetch' | 
   if (!home) return end("None of the words for where I live is a country's name in English");
 
   const all = service.finds.flatMap((what) => (['remote', 'home'] as const).map((where) => ({ what, where })));
-  const first = Math.floor(now.getTime() / DAY) % all.length;
+  const first = Math.floor(Date.parse(due.today) / DAY) % all.length;
   const turns = [...all.slice(first), ...all.slice(0, first)];
   // What the ones that were only started may still give.
   let started = 0;
   for (const [turn, { what, where }] of turns.entries()) {
-    const left = leftToday({ ...due, usedMonth: due.usedMonth + used, usedToday: due.usedToday + used }, now) - started;
+    const left = leftToday({ ...due, usedMonth: due.usedMonth + used, usedToday: due.usedToday + used }) - started;
+    if (left < service.least && turn === 0) note = due.limit - due.usedMonth < service.least ? "This month's jobs are used up" : "Today's share is used up, and starts again at midnight";
     if (left < service.least || world.now() > until) break;
     const most = Math.min(service.most, Math.max(service.least, Math.floor(left / (turns.length - turn))));
     const name = `${what} ${where}`;

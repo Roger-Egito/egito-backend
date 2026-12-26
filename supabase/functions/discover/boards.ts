@@ -23,6 +23,8 @@ export interface Listed {
   place: string;
   remote?: boolean;
   posted?: string;
+  /** When the post last changed. Only some systems say. */
+  edited?: string;
   pay?: string;
   text?: string;
   /** The text as HTML, which only turns into text for a job that's new: see `textOf`. */
@@ -76,7 +78,8 @@ export const plain = (html: string) =>
 
 const joined = (...parts: unknown[]) => [...new Set(parts.flatMap((part) => String(part ?? '').split(',')).map((part) => part.trim()).filter(Boolean))].join(', ');
 const sections = (...parts: (string | null | undefined)[]) => parts.filter(Boolean).join('\n\n');
-const date = (value: unknown) => {
+/** A moment as the database takes it, or undefined for anything that isn't one. */
+export const date = (value: unknown) => {
   const time = typeof value === 'number' ? value : Date.parse(String(value ?? '').replace(/^(\d{4}-\d\d-\d\d) (\d\d:\d\d:\d\d) UTC$/, '$1T$2Z'));
   return Number.isFinite(time) ? new Date(time).toISOString() : undefined;
 };
@@ -88,7 +91,7 @@ const readers: Record<SystemName, System> = {
     list: ({ slug }) => ({ url: `https://boards-api.greenhouse.io/v1/boards/${slug}/jobs?content=true` }),
     read: (body) => ({
       // Its text is HTML that was escaped once more.
-      jobs: (JSON.parse(body) as Json).jobs.map((job: Json) => ({ id: String(job.id), title: job.title, url: job.absolute_url, place: job.location?.name ?? '', posted: date(job.first_published ?? job.updated_at), html: job.content ?? '' })),
+      jobs: (JSON.parse(body) as Json).jobs.map((job: Json) => ({ id: String(job.id), title: job.title, url: job.absolute_url, place: job.location?.name ?? '', posted: date(job.first_published), edited: date(job.updated_at), html: job.content ?? '' })),
     }),
   },
   lever: {
@@ -176,6 +179,7 @@ const readers: Record<SystemName, System> = {
         place: joined(job.location, job.country),
         remote: job.remote === true || undefined,
         posted: date(job.published_at),
+        edited: date(job.updated_at),
         pay: job.salary?.min ? `${joined(job.salary.min, job.salary.max).replace(', ', ' to ')} ${job.salary.currency ?? ''}, per ${job.salary.period ?? 'month'}` : undefined,
         html: `${job.description ?? ''}<br><br>${job.requirements ?? ''}`,
       })),

@@ -50,12 +50,13 @@ async function linkedIn(key: string) {
 }
 
 async function services(key: string, start: number) {
-  for (;;) {
+  // One that's handed out counts as read, so none is without the time for it.
+  while (Date.now() - start < LAST_SEARCH) {
     const due = rows<DueService | null>(await supabase.rpc('discover_service', { key }));
     if (!due) return;
-    const { jobs, misses, used, searched, pending, problem } = await readService(due, { fetch, now: Date.now }, start + LAST_SEARCH);
-    const added = rows<number>(await supabase.rpc('discover_service_read', { key, via: due.via, source: SERVICES[due.via]!.name, jobs, misses, used, searched, problem, pending }));
-    console.log(JSON.stringify({ service: due.via, used, matched: jobs.length, added, started: pending.length, problem }));
+    const { jobs, misses, used, searched, pending, problem, note } = await readService(due, { fetch, now: Date.now }, start + LAST_SEARCH);
+    const added = rows<number>(await supabase.rpc('discover_service_read', { key, via: due.via, source: SERVICES[due.via]!.name, jobs, misses, used, searched, problem, pending, note }));
+    console.log(JSON.stringify({ service: due.via, used, matched: jobs.length, added, started: pending.length, problem, note }));
   }
 }
 
@@ -68,8 +69,8 @@ Deno.serve(async (request) => {
 
   const { rules, boards } = data as { rules: Rules; boards: DueBoard[] };
   const store: Store = {
-    async save(board, { etag, seen, isNew, jobs, misses }) {
-      return rows<number>(await supabase.rpc('discover_save', { key, board, etag, seen, is_new: isNew, jobs, misses }));
+    async save(board, { etag, seen, isNew, jobs, misses, dates, datedAt }) {
+      return rows<number>(await supabase.rpc('discover_save', { key, board, etag, seen, is_new: isNew, jobs, misses, dates, dated_at: datedAt }));
     },
     async fail(board, problem) {
       rows(await supabase.rpc('discover_fail', { key, board, problem }));

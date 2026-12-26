@@ -65,7 +65,7 @@ describe('the first filter', () => {
 });
 
 const greenhouse = (jobs: object[]) => JSON.stringify({ jobs });
-const listed = (id: number, title: string, place: string, text = 'We make games.', days = 1) => ({ id, title, absolute_url: `https://jobs.test/${id}`, location: { name: place }, first_published: new Date(Date.UTC(2026, 11, 25 - days)).toISOString(), content: `&lt;p&gt;${text}&lt;/p&gt;` });
+const listed = (id: number, title: string, place: string, text = 'We make games.', days = 1, edited?: string) => ({ id, title, absolute_url: `https://jobs.test/${id}`, location: { name: place }, first_published: new Date(Date.UTC(2026, 11, 25 - days)).toISOString(), updated_at: edited, content: `&lt;p&gt;${text}&lt;/p&gt;` });
 
 test('reads a list, with text that was escaped twice', () => {
   const board: Board = { system: 'greenhouse', slug: 'tidepool', region: '' };
@@ -99,7 +99,7 @@ function store() {
     fail: async (board: string, problem: string) => void (failed[board] = problem),
   };
 }
-const due = (over: Partial<DueBoard> = {}): DueBoard => ({ id: 'a', system: 'greenhouse', slug: 'tidepool', region: '', name: 'Tidepool', field: 'games', isNew: false, etag: null, seen: [], failures: 0, ...over });
+const due = (over: Partial<DueBoard> = {}): DueBoard => ({ id: 'a', system: 'greenhouse', slug: 'tidepool', region: '', name: 'Tidepool', field: 'games', isNew: false, etag: null, seen: [], failures: 0, datedAt: '2026-12-25T00:00:00+00:00', ...over });
 
 describe('one round', () => {
   test('saves only new matches, and alerts for the ones I can take', async () => {
@@ -108,7 +108,7 @@ describe('one round', () => {
     const done = await discover([due({ seen: ['1', '9'] })], RULES, kept, it);
     expect(kept.saved.a).toMatchObject({ etag: 'W/"2"', seen: ['1', '2', '3', '4'], isNew: false });
     expect(kept.saved.a!.jobs.map((found) => [found.title, found.reach, found.alert])).toEqual([['Game Designer', 'open', true], ['Programmer', 'ask', false]]);
-    expect(kept.saved.a!.misses).toEqual([{ title: 'Artist', url: 'https://jobs.test/3', place: 'Coral City', reason: 'title', why: '"artist" is a word to leave out' }]);
+    expect(kept.saved.a!.misses).toEqual([{ title: 'Artist', url: 'https://jobs.test/3', place: 'Coral City', posted: '2026-12-24T00:00:00.000Z', reason: 'title', why: '"artist" is a word to leave out' }]);
     expect(done).toMatchObject({ boards: 1, added: 2, failed: 0 });
   });
   test('writes nothing for a board that did not change', async () => {
@@ -116,6 +116,22 @@ describe('one round', () => {
     const { it } = world((_, headers) => (headers['If-None-Match'] === 'W/"2"' ? new Response(null, { status: 304 }) : new Response(greenhouse([listed(1, 'Tester', 'Oslo')]))));
     await discover([due({ etag: 'W/"2"', seen: ['1'] }), due({ id: 'b', slug: 'driftwood', seen: ['1'] })], RULES, kept, it);
     expect(kept.saved).toEqual({});
+  });
+  test('says when posts from before were edited, each edit once', async () => {
+    const list = [listed(1, 'Tester', 'Oslo', '', 9, '2026-12-25T06:00:00-05:00'), listed(2, 'Artist', 'Oslo', '', 9, '2026-12-20T00:00:00Z')];
+    const { it, calls } = world((_, headers) => (headers['If-None-Match'] ? new Response(null, { status: 304 }) : new Response(greenhouse(list), { headers: { etag: '"2"' } })));
+    const read = async (over: Partial<DueBoard>) => {
+      const kept = store();
+      await discover([due({ seen: ['1', '2'], ...over })], RULES, kept, it);
+      return kept.saved.a;
+    };
+    const edited = { url: 'https://jobs.test/1', posted: '2026-12-16T00:00:00.000Z', edited: '2026-12-25T11:00:00.000Z' };
+    expect(await read({})).toMatchObject({ jobs: [], misses: [], dates: [edited], datedAt: edited.edited });
+    expect(await read({ datedAt: edited.edited, etag: null })).toMatchObject({ dates: [], datedAt: edited.edited });
+    expect(await read({ datedAt: edited.edited, etag: '"2"' })).toBeUndefined();
+    // The first time it gets the whole list, with the dates of every post.
+    expect((await read({ datedAt: null, etag: '"2"' }))!.dates).toHaveLength(2);
+    expect(calls).toHaveLength(4);
   });
   test('a new board never alerts, and only keeps recent jobs I can clearly take', async () => {
     const kept = store();
@@ -224,6 +240,31 @@ describe('the database', () => {
       { lane: 'board', source: 'greenhouse', company: 'Tidepool', title: 'Programmer', reach: 'ask', reach_why: '', blockers: ['Asks for 3 years of experience'], status: 'new', status_note: '', alerts: false },
     ]);
     expect(await one('select is_new, etag, seen from public.job_boards where id = $1', [board!.id])).toEqual({ is_new: false, etag: '"1"', seen: ['1'] });
+  });
+  test('keeps the first day a job was posted and its last edit, whoever says so', async () => {
+    const [board] = (await claim()).boards;
+    expect(board!.datedAt).toBeNull();
+    const dates = () => one(`select to_char(posted_at at time zone 'UTC', 'MM-DD') as posted, to_char(edited_at at time zone 'UTC', 'MM-DD') as edited from public.job_facts`);
+    await save(board!.id, [found({ posted: undefined })]);
+    expect(await dates()).toEqual({ posted: null, edited: null });
+    await save(board!.id, [found({ url: 'https://jobs.test/2', posted: '2026-12-20', edited: '2026-12-22' })]);
+    expect(await dates()).toEqual({ posted: '12-20', edited: '12-22' });
+    await save(board!.id, [found({ posted: '2026-12-24', edited: '2026-12-21' })]);
+    expect(await dates()).toEqual({ posted: '12-20', edited: '12-22' });
+
+    const miss = { title: 'Artist', url: 'https://jobs.test/9', place: 'Oslo', reason: 'title', why: '' };
+    const read = (misses: object[], listed: object[]) => runAsService(db, `select public.discover_save($1, $2, null, '{}', false, '[]', $3, $4, '2026-12-25T00:00:00Z')`, [key, board!.id, JSON.stringify(misses), JSON.stringify(listed)]);
+    await read([miss], [{ url: 'https://jobs.test/1', posted: '2026-12-19', edited: '2026-12-25' }, { url: miss.url, posted: '2026-12-18', edited: '2026-12-23' }, { url: 'https://jobs.test/unknown', posted: '2026-12-18' }]);
+    expect(await dates()).toEqual({ posted: '12-19', edited: '12-25' });
+    const { id } = await one<{ id: number }>(`select id from public.job_misses where url = $1 and posted_at = '2026-12-18' and edited_at = '2026-12-23'`, [miss.url]);
+    await runAs(db, OWNER, 'select public.job_keep_miss($1)', [id]);
+    expect(await one(`select count(*)::int as n from public.jobs where url = $1 and posted_at = '2026-12-18' and edited_at = '2026-12-23'`, [miss.url])).toEqual({ n: 1 });
+
+    // Open panels only hear of dates that changed.
+    await db.exec(`delete from realtime.messages; update public.job_boards set next_at = now()`);
+    expect((await claim()).boards.find(({ id }) => id === board!.id)!.datedAt).toMatch(/^2026-12-25/);
+    await read([], [{ url: 'https://jobs.test/1', posted: '2026-12-19', edited: '2026-12-25' }]);
+    expect((await db.query(`select 1 from realtime.messages where event = 'jobs'`)).rows).toEqual([]);
   });
   test('a board that keeps failing waits longer, up to a day, and recovers', async () => {
     const [board] = (await claim()).boards;

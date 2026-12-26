@@ -18,7 +18,7 @@ const RULES: Rules = {
   years: 5,
 };
 const NOW = new Date('2026-12-26T12:00:00Z');
-const due = (over: Partial<DueService> = {}): DueService => ({ via: 'theirstack', key: 'k'.repeat(30), limit: 350, usedMonth: 0, usedToday: 0, searched: {}, pending: [], rules: RULES, fields: {}, ...over });
+const due = (over: Partial<DueService> = {}): DueService => ({ via: 'theirstack', key: 'k'.repeat(30), limit: 350, usedMonth: 0, usedToday: 0, today: '2026-12-26', searched: {}, pending: [], rules: RULES, fields: {}, ...over });
 interface Call {
   url: string;
   auth: string;
@@ -102,23 +102,24 @@ describe('the services', () => {
     expect(await readService(at('2026-12-26T10:00:00Z'), service({ data: { status: 'RUNNING' } }).world, LATER)).toMatchObject({ pending: [], problem: "LinkedIn Jobs Scraper didn't finish a search in an hour" });
   });
   test('spreads the month over its days, and never goes over it', async () => {
-    expect(leftToday({ limit: 350, usedMonth: 0, usedToday: 0 }, new Date('2026-12-01T00:00:00Z'))).toBe(12);
-    expect(leftToday({ limit: 350, usedMonth: 12, usedToday: 12 }, new Date('2026-12-01T20:00:00Z'))).toBe(0);
-    expect(leftToday({ limit: 350, usedMonth: 340, usedToday: 0 }, new Date('2026-12-31T00:00:00Z'))).toBe(10);
-    expect(leftToday({ limit: 350, usedMonth: 360, usedToday: 0 }, NOW)).toBe(0);
+    expect(leftToday({ limit: 350, usedMonth: 0, usedToday: 0, today: '2026-12-01' })).toBe(12);
+    expect(leftToday({ limit: 350, usedMonth: 12, usedToday: 12, today: '2026-12-01' })).toBe(0);
+    expect(leftToday({ limit: 350, usedMonth: 340, usedToday: 0, today: '2026-12-31' })).toBe(10);
+    expect(leftToday({ limit: 350, usedMonth: 360, usedToday: 0, today: '2026-12-26' })).toBe(0);
     // Started late in the month, it doesn't use the whole month in a few days.
-    expect(leftToday({ limit: 310, usedMonth: 5, usedToday: 5 }, NOW)).toBe(15);
+    expect(leftToday({ limit: 310, usedMonth: 5, usedToday: 5, today: '2026-12-26' })).toBe(15);
     const { calls, world } = service();
-    await readService(due({ usedMonth: 350 }), world, LATER);
+    expect((await readService(due({ usedMonth: 350 }), world, LATER)).note).toBe("This month's jobs are used up");
+    expect((await readService(due({ usedMonth: 40, usedToday: 40 }), world, LATER)).note).toBe("Today's share is used up, and starts again at midnight");
     // Fewer than Fantastic Jobs can be asked for.
-    await readService(due({ via: 'fantastic', limit: 9 }), world, LATER);
+    expect((await readService(due({ via: 'fantastic', limit: 9 }), world, LATER)).note).toBe("This month's jobs are used up");
     expect(calls).toEqual([]);
   });
   test('asks for no more than what is left as it goes', async () => {
     const { calls, world } = service({ data: [theirs(1), theirs(2)] }, { data: [theirs(3)] });
     const read = await readService(due({ limit: 93, usedMonth: 75 }), world, LATER);
     expect(calls.map(({ body }) => body.limit)).toEqual([1, 1]);
-    expect(read.used).toBe(3);
+    expect(read).toMatchObject({ used: 3, note: null });
   });
   test('keeps what it read when a later search fails, and says why', async () => {
     const { world } = service({ data: [theirs(1)] }, Response.json({ error: { title: 'Payment', description: 'No credits' } }, { status: 402 }));
@@ -163,7 +164,9 @@ describe('the database', () => {
     await db.exec(`truncate public.jobs, public.job_boards, public.job_misses cascade; truncate net.calls;
       update public.job_search set rules = '${JSON.stringify(RULES)}', function_url = 'https://project.test/discover', is_on = true;
       insert into public.job_boards (system, slug, name, next_at) values ('lever', 'tidepool', 'Tidepool', 'infinity');
-      update public.job_services set has_key = false, is_on = false, used_month = 0, used_today = 0, used_on = current_date, searched = '{}', pending = '[]', next_at = '-infinity', read_at = null, error = null;`);
+      update public.job_services set has_key = false, is_on = false, used_month = 0, used_today = 0, used_on = current_date, searched = '{}', pending = '[]', busy_until = null, read_at = null, error = null;
+      update public.job_times set counted_from = '-infinity', asked_at = null, is_by_hand = false, result = null, result_at = null, last_run = null, first_run = case every_minutes when 1440 then time '09:00' end;
+      update public.job_search set quiet_from = null, quiet_to = null;`);
   });
 
   test('keeps every source of a job, the first one first', async () => {
@@ -214,28 +217,29 @@ describe('the database', () => {
     expect(await next()).toMatchObject({ via: 'theirstack', key: 'second-key-aaaaaaaaaaa', limit: 350, usedMonth: 0, usedToday: 0, fields: { tidepool: 'games' }, rules: { years: 5 } });
     expect([await calls(), await next()]).toEqual([0, null]);
     await read('theirstack', [job()], [], 4, 'Broke after', { 'games home': '2026-12-26T09:00:00Z' });
-    await db.exec(`update public.job_services set next_at = now()`);
+    await db.exec(`update public.job_times set counted_from = '-infinity'`);
     expect(await next()).toMatchObject({ usedMonth: 4, usedToday: 4, searched: { 'games home': '2026-12-26T09:00:00Z' } });
     expect(await runAs(db, OWNER, `select error, read_at from public.job_services where via = 'theirstack'`)).toEqual([{ error: 'Broke after', read_at: null }]);
-    await db.exec(`update public.job_services set next_at = now(), used_on = current_date - 40`);
+    await db.exec(`update public.job_services set busy_until = null, used_on = current_date - 40; update public.job_times set counted_from = '-infinity'`);
     expect(await next()).toMatchObject({ usedMonth: 0, usedToday: 0 });
   });
-  test('searches that were started are collected soon, and the next ones start a day after them', async () => {
+  test('searches that were started are collected soon, and the next ones start at their time', async () => {
     await runAs(db, OWNER, 'select public.job_service_connect($1, $2)', ['bebity', 'some-key-aaaaaaaaaaaaaaa']);
     // Both on Apify have the key, and only the one that was connected is on.
     expect(await runAs(db, OWNER, `select via, has_key, is_on from public.job_services order by via`)).toEqual([{ via: 'bebity', has_key: true, is_on: true }, { via: 'fantastic', has_key: true, is_on: false }, { via: 'theirstack', has_key: false, is_on: false }]);
-    const when = () => one<{ minutes: number; read: boolean }>(`select round(extract(epoch from next_at - started_at) / 60)::int as minutes, read_at is not null as read from public.job_services where via = 'bebity'`);
+    const when = () => one<{ minutes: number | null; read: boolean }>(`select round(extract(epoch from busy_until - now()) / 60)::int as minutes, read_at is not null as read from public.job_services where via = 'bebity'`);
     const run = { name: 'games home', run: 'run1', at: '2026-12-26T09:00:00Z' };
     expect(await next()).toMatchObject({ via: 'bebity', key: 'some-key-aaaaaaaaaaaaaaa', limit: 1800, pending: [] });
     await read('bebity', [], [], 0, null, {}, [run]);
     expect(await when()).toEqual({ minutes: 1, read: false });
     expect(await next()).toBeNull();
-    await db.exec(`update public.job_services set next_at = now(), started_at = started_at - interval '10 minutes'`);
+    await db.exec(`update public.job_services set busy_until = now()`);
     expect(await next()).toMatchObject({ pending: [run] });
-    expect(await when()).toEqual({ minutes: 15, read: false });
+    expect(await when()).toEqual({ minutes: 5, read: false });
     await read('bebity', [job()], [], 1, null, { 'games home': run.at });
-    expect(await when()).toEqual({ minutes: 1439, read: true });
-    await db.exec(`update public.job_services set next_at = now()`);
+    expect(await when()).toEqual({ minutes: null, read: true });
+    expect(await next()).toBeNull();
+    await db.exec(`update public.job_times set counted_from = '-infinity'`);
     expect(await next()).toMatchObject({ pending: [], usedMonth: 1, searched: { 'games home': run.at } });
   });
   test('keeps who posted a job, from every source, once', async () => {

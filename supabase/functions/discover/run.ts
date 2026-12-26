@@ -15,20 +15,25 @@ export interface DueBoard extends Board {
   etag: string | null;
   seen: string[];
   failures: number;
+  /** The last edit among its posts that was saved, or null when none of their dates were yet. */
+  datedAt: string | null;
 }
-export interface FoundJob extends Pick<Listed, 'title' | 'url' | 'place' | 'posted' | 'pay'>, Pick<Verdict, 'reach' | 'why' | 'warnings'> {
+export interface FoundJob extends Pick<Listed, 'title' | 'url' | 'place' | 'posted' | 'edited' | 'pay'>, Pick<Verdict, 'reach' | 'why' | 'warnings'> {
   text: string;
   /** Whether it goes out as an alert. */
   alert: boolean;
 }
 /** One that didn't pass the filter. It's kept without its text, to see whether the filter is too strict. */
-export interface MissedJob extends Pick<Listed, 'title' | 'url' | 'place'>, Miss {}
+export interface MissedJob extends Pick<Listed, 'title' | 'url' | 'place' | 'posted' | 'edited'>, Miss {}
 export interface Read {
   etag: string | null;
   seen: string[];
   isNew: boolean;
   jobs: FoundJob[];
   misses: MissedJob[];
+  /** When posts from before were posted and edited, for the ones that say something new. */
+  dates: Pick<Listed, 'url' | 'posted' | 'edited'>[];
+  datedAt: string | null;
 }
 export interface Store {
   save(board: string, read: Read): Promise<number>;
@@ -81,10 +86,10 @@ export async function discover(boards: DueBoard[], rules: Rules, store: Store, w
     };
 
     async function readBoard(board: DueBoard) {
-      const answer = await get(askList(board), board.isNew ? null : board.etag);
+      const answer = await get(askList(board), board.isNew || !board.datedAt ? null : board.etag);
       if (answer.status === 304) {
         await answer.body?.cancel();
-        if (board.failures) await store.save(board.id, { etag: board.etag, seen: board.seen, isNew: false, jobs: [], misses: [] });
+        if (board.failures) await store.save(board.id, { etag: board.etag, seen: board.seen, isNew: false, jobs: [], misses: [], dates: [], datedAt: board.datedAt });
         return;
       }
       const etag = answer.headers.get('etag');
@@ -99,12 +104,15 @@ export async function discover(boards: DueBoard[], rules: Rules, store: Store, w
       const seen = new Set(board.seen);
       const ids = new Set(listed.map(({ id }) => id));
       const fresh = listed.filter(({ id }) => !seen.has(id));
-      if (!fresh.length && !board.isNew && ids.size === seen.size && etag === board.etag && !board.failures) return;
+      const { datedAt } = board;
+      const isNews = (edited?: string) => !datedAt || (!!edited && Date.parse(edited) > Date.parse(datedAt));
+      const dates = listed.filter(({ posted, edited }) => (posted || edited) && isNews(edited)).map(({ url, posted, edited }) => ({ url, posted, edited }));
+      if (datedAt && !dates.length && !fresh.length && !board.isNew && ids.size === seen.size && etag === board.etag && !board.failures) return;
 
       const waiting = new Set<string>();
       const found = new Map<string, FoundJob>();
       const misses: MissedJob[] = [];
-      const miss = ({ title, url, place }: Listed, { reason, why }: Miss) => void misses.push({ title, url, place, reason, why });
+      const miss = ({ title, url, place, posted, edited }: Listed, { reason, why }: Miss) => void misses.push({ title, url, place, posted, edited, reason, why });
       for (const job of fresh) {
         if (board.isNew && job.posted && Date.parse(job.posted) < world.now() - OLD) continue;
         const wrong = titleMiss(job.title, rules.fields[board.field]!);
@@ -138,10 +146,11 @@ export async function discover(boards: DueBoard[], rules: Rules, store: Store, w
         // The same job in several cities is one, with the city that's best for me.
         const key = job.title.trim().toLowerCase();
         const other = found.get(key);
-        if (!other || RANK[reach] < RANK[other.reach]) found.set(key, { title: job.title, url: job.url, place: job.place, posted: job.posted, pay: job.pay, text, reach, why, warnings, alert: ping && !board.isNew });
+        if (!other || RANK[reach] < RANK[other.reach]) found.set(key, { title: job.title, url: job.url, place: job.place, posted: job.posted, edited: job.edited, pay: job.pay, text, reach, why, warnings, alert: ping && !board.isNew });
       }
+      const lastEdit = Math.max(...[...listed.map(({ edited }) => edited), datedAt].flatMap((moment) => (moment ? Date.parse(moment) : [])));
       // With some left to look at, the next round has to get the whole list again.
-      added += await store.save(board.id, { etag: waiting.size ? null : etag, seen: [...ids].filter((id) => !waiting.has(id)), isNew: board.isNew && waiting.size > 0, jobs: [...found.values()], misses });
+      added += await store.save(board.id, { etag: waiting.size ? null : etag, seen: [...ids].filter((id) => !waiting.has(id)), isNew: board.isNew && waiting.size > 0, jobs: [...found.values()], misses, dates, datedAt: new Date(Number.isFinite(lastEdit) ? lastEdit : world.now()).toISOString() });
     }
 
     for (const board of queue) {
