@@ -337,7 +337,9 @@ searches for games companies and for the titles of the filter, remote and in my 
 and what they give goes through the same filter:
 
 - **TheirStack** gets all four searches.
-- **LinkedIn Jobs Scraper** gets the games companies, because its jobs cost the least. Its searches can
+- **LinkedIn Jobs Scraper** gets the games companies, because its jobs cost the least. LinkedIn
+  changes what its search takes, so each job's own industry decides if it's at one, and the panel warns
+  when most of a search isn't. Its searches can
   take longer than `discover` may wait, so one run starts them and a later one collects them (`pending`).
 - **Fantastic Jobs** gets the titles, because it takes all of them in one search.
 

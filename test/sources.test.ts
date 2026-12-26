@@ -38,7 +38,7 @@ const LATER = NOW.getTime() + 60_000;
 
 const theirs = (id: number, over = {}) => ({ id, job_title: 'Tester', company: 'Old Name', company_object: { name: 'Tidepool', industry_id: 109 }, url: `https://board.test/${id}`, final_url: `https://tidepool.test/${id}`, source_url: `https://uk.indeed.com/viewjob?jk=${id}`, locations: [{ display_name: 'Coral City, Norway' }], remote: false, date_posted: '2026-12-25', salary_string: '', description: 'We make games.', hiring_team: [{ full_name: 'Ana Reef', linkedin_url: 'https://www.linkedin.com/in/ana-reef', role: 'Producer' }, { full_name: 'No Page' }], ...over });
 const fantastic = (id: number, over = {}) => ({ id, title: 'Tester', organization: 'Tidepool', url: `https://no.linkedin.com/jobs/view/tester-${id}?trk=x`, locations_normalized: ['Oslo, Norway'], location_type: null, date_posted: '2026-12-26T01:00:00', description_text: 'We make games.', org_linkedin_industry: 'Computer Games', ai_salary_min_value: 10, ai_salary_max_value: 20, ai_salary_currency: 'NOK', ai_salary_unit_text: 'HOUR', recruiter_name: 'Ana Reef', recruiter_url: 'https://no.linkedin.com/in/ana-reef', recruiter_title: null, ...over });
-const bebity = (id: number, over = {}) => ({ id: String(id), title: 'Tester', companyName: 'Tidepool', location: 'Oslo, Norway', workType: 'On-site', jobUrl: `https://www.linkedin.com/jobs/view/tester-at-tidepool-${id}?refId=x`, applyUrl: `https://tidepool.test/${id}`, publishedAt: '2026-12-26', salary: '', description: 'We make games.', posterFullName: 'Ana Reef', posterProfileUrl: 'https://no.linkedin.com/in/ana-reef', ...over });
+const bebity = (id: number, over = {}) => ({ id: String(id), title: 'Tester', companyName: 'Tidepool', location: 'Oslo, Norway', workType: 'On-site', jobUrl: `https://www.linkedin.com/jobs/view/tester-at-tidepool-${id}?refId=x`, applyUrl: `https://tidepool.test/${id}`, publishedAt: '2026-12-26', salary: '', description: 'We make games.', posterFullName: 'Ana Reef', posterProfileUrl: 'https://no.linkedin.com/in/ana-reef', sector: 'Computer Games', companyIndustries: 'Computer Games', ...over });
 
 describe('the services', () => {
   test('TheirStack is asked for the titles and places of the filter, only what came after the last time', async () => {
@@ -80,6 +80,17 @@ describe('the services', () => {
       { url: 'https://tidepool.test/5', seenAt: 'https://www.linkedin.com/jobs/view/5', reach: 'open', people: [{ name: 'Ana Reef', url: 'https://www.linkedin.com/in/ana-reef' }] },
       { url: 'https://www.linkedin.com/jobs/view/7' },
     ]);
+  });
+  test("a job at a company that isn't in games goes through the rest of the filter, and many of them are a problem", async () => {
+    const answer = (jobs: object[]) => service({ data: { status: 'SUCCEEDED', defaultDatasetId: 'set1' } }, jobs).world;
+    const pending = [{ name: 'games home', run: 'run1', at: '2026-12-26T11:58:00.000Z' }];
+    const bank = { sector: 'Banking', companyIndustries: 'Banking, Financial Services' };
+    // The bank's job isn't a title for other companies, and the industry can be in either field.
+    const mixed = await readService(due({ via: 'bebity', pending }), answer([bebity(5, { title: 'Producer', ...bank }), bebity(6, { title: 'Producer', companyIndustries: null }), bebity(7, { title: 'Producer', sector: '', companyIndustries: 'Software, Mobile Gaming Apps' })]), LATER);
+    expect(mixed).toMatchObject({ problem: null, misses: [{ url: 'https://www.linkedin.com/jobs/view/5', reason: 'title' }] });
+    expect(mixed.jobs.map(({ seenAt }) => seenAt)).toEqual(['https://www.linkedin.com/jobs/view/6', 'https://www.linkedin.com/jobs/view/7']);
+    const wrong = await readService(due({ via: 'bebity', pending }), answer(Array.from({ length: 10 }, (_, n) => bebity(n, n < 4 ? {} : bank))), LATER);
+    expect(wrong).toMatchObject({ used: 10, searched: { 'games home': pending[0]!.at }, problem: 'Only 4 of the 10 jobs in a search for games companies were at one' });
   });
   test('a search that fails keeps what it found, and one that never ends is dropped', async () => {
     const at = (time: string) => due({ via: 'bebity', pending: [{ name: 'games home', run: 'run1', at: time }] });

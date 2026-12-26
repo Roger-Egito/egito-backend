@@ -65,8 +65,8 @@ const DAY = 24 * 60 * 60 * 1000;
 const HOUR = 60 * 60 * 1000;
 const TIMEOUT = 50_000;
 const APIFY = 'https://api.apify.com/v2';
-const GAMES = 'Computer Games';
-/** The same, as LinkedIn numbers it, and mobile games. */
+const GAMES = ['Computer Games', 'Mobile Gaming Apps'];
+/** The same, as LinkedIn numbers them. */
 const GAMES_CODES = [109, 3131];
 
 const post = (url: string, key: string, body: object) => ({ url, init: { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` }, body: JSON.stringify(body) } });
@@ -74,6 +74,8 @@ const post = (url: string, key: string, body: object) => ({ url, init: { method:
 const pattern = (word: string) => `\\b${word.replace(/\*$/, '').replace(/[.+?^${}()|[\]\\]/g, '\\$&')}${word.endsWith('*') ? '' : '\\b'}`;
 const prefix = (word: string) => word.replace(/\*$/, ':*');
 const wordsOf = ({ what, rules }: Search) => (what === 'games' ? { titles: rules.fields.games!.titles, not: rules.fields.games!.not } : { titles: rules.fields.other!.titles, not: rules.fields.other!.not });
+/** The kind of company, from the industries LinkedIn gives it. */
+const kindOf = (...industries: (string | null | undefined)[]) => (industries.some((names) => GAMES.some((name) => names?.includes(name))) ? 'games' : undefined);
 /** The one address of a LinkedIn job, which has many. */
 const linkedInJob = (url: string) => {
   const id = /\/jobs\/view\/(?:[^/?#]*-)?(\d+)/.exec(url)?.[1];
@@ -151,7 +153,7 @@ export const SERVICES: Record<string, Service> = {
           posted: job.date_posted ?? undefined,
           pay: low ? `${low}${high ? ` to ${high}` : ''} ${job.ai_salary_currency ?? ''} ${job.ai_salary_unit_text ? `per ${job.ai_salary_unit_text.toLowerCase()}` : ''}`.replace(/\s+/g, ' ').trim() : undefined,
           text: job.description_text ?? '',
-          kind: job.org_linkedin_industry === GAMES ? 'games' : undefined,
+          kind: kindOf(job.org_linkedin_industry),
           people: person(job.recruiter_name, job.recruiter_url, job.recruiter_title),
         };
       }),
@@ -187,7 +189,8 @@ export const SERVICES: Record<string, Service> = {
           posted: job.publishedAt ?? undefined,
           pay: job.salary ?? undefined,
           text: job.description ?? '',
-          kind: 'games',
+          // The search is by industry, but LinkedIn changes what its search takes.
+          kind: kindOf(job.companyIndustries, job.sector),
           people: person(job.posterFullName, job.posterProfileUrl, job.posterHeadline),
         };
       }),
@@ -250,9 +253,12 @@ async function collect(service: Service, { pending, key }: DueService, world: Pi
       // One that failed halfway still charged for what it had found.
       const found = await ask(`datasets/${run.defaultDatasetId}/items?format=json&clean=true`);
       got.used += found.length;
-      got.jobs.push(...service.read(found));
+      const jobs = service.read(found);
+      got.jobs.push(...jobs);
+      const games = jobs.filter(({ kind }) => kind === 'games').length;
       if (run.status === 'SUCCEEDED') got.searched[search.name] = search.at;
-      else got.problem = `${service.name}'s search ended with ${run.status}`;
+      if (jobs.length >= 10 && games < jobs.length / 2) got.problem = `Only ${games} of the ${jobs.length} jobs in a search for games companies were at one`;
+      if (run.status !== 'SUCCEEDED') got.problem = `${service.name}'s search ended with ${run.status}`;
     } catch (problem) {
       got.problem = (problem as Error).message;
       if (!isOld) got.pending.push(search);
