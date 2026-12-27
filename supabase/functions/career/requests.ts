@@ -481,7 +481,7 @@ export function addRequestTools(server: McpServer, store: Requests, drawing = DR
     },
     async ({ request }) => {
       const open = await store.open(request);
-      return reply(isJob(open) ? jobText(request, open) : shown(await whole(open as OpenRequest & { kind: Kind | null })));
+      return reply(isJob(open) ? await jobText(request, open) : shown(await whole(open as OpenRequest & { kind: Kind | null })));
     },
   );
 

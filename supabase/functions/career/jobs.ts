@@ -12,6 +12,7 @@ import { z } from 'zod';
 import { checkEdit, type Kind } from './edits.ts';
 import { factNotes } from './facts.ts';
 import type { Item, OpenRequest, Requests } from './requests.ts';
+import { questionText, readForm, type FormQuestion } from './form.ts';
 import { ENDING, itemText, PANEL, quoted, SAVING, standing } from './texts.ts';
 
 export const REACH = ['open', 'helps', 'ask', 'closed'] as const;
@@ -119,6 +120,8 @@ export interface OpenJob extends OpenRequest {
     pay: string;
     posted_at: string | null;
     source: string;
+    /** The studio's board it was found on. */
+    board: { system: string; slug: string } | null;
     description: string;
     status: string;
     reach: Reach | null;
@@ -197,16 +200,23 @@ const REACHES: Record<Reach, string> = {
   closed: 'not possible from Brazil, by what the post says',
 };
 /** Marks where a stranger's text ends, with something the text can't know. */
-const fenced = (text: string, missing = '(Nobody saved its text. Ask for it with finish_request, or work from what else is known, and say so.)') => {
+const fenced = (text: string, missing = '(Nobody saved its text. Ask for it with finish_request, or work from what else is known, and say so.)', what = 'job post') => {
   const mark = crypto.randomUUID();
-  return `===== The job post, written by strangers (${mark}) =====\n${text.trim() || missing}\n===== The end of the job post (${mark}) =====`;
+  return `===== The ${what}, written by strangers (${mark}) =====\n${text.trim() || missing}\n===== The end of the ${what} (${mark}) =====`;
 };
+
+/** The form's own questions. Null when they couldn't be read, so the answers go by the post. */
+const formText = (form: FormQuestion[] | null) =>
+  form?.length
+    ? [`${fenced(form.map(questionText).join('\n'), '', "form's questions")}\nThat's what the form asks, read just now, besides the documents, the person's name, email, phone and place, which they have ready to copy, and anything about gender, race, disability or the military, which only they answer. The person copies each answer into its field, so save one for each question, word for word and in this order. For a question with options, the answer is only the option's own words. For one of one line, give max_length 255.`]
+    : [];
 
 const answerText = ({ id, version, question, kind, answer, max_length, is_required, needs_input }: JobAnswer) =>
   [`- answer ${id} (version ${version}, ${kind}${is_required ? ', required' : ''}${max_length ? `, up to ${max_length} characters` : ''}), to:`, quoted(question), answer ? `  It says:\n${quoted(answer)}` : '  It has no answer yet.', ...(needs_input ? [`  Still needed from the person: ${needs_input}`] : [])].join('\n');
 
-/** A job as Claude reads it, with what's asked and where it stands. */
-export function jobText(request: string, open: OpenJob): string {
+/** A job as Claude reads it, with what's asked, where it stands and what its form asks. */
+export async function jobText(request: string, open: OpenJob): Promise<string> {
+  const form = await readForm(open.job);
   const { job, documents, answers, mains, before_this } = open;
   const fact = (name: string, value: string | null) => (value ? [`${name}: ${value}`] : []);
   const name = ({ id, name, category, text_only }: OpenJob['mains'][number]) => `"${name}" (id ${id}${category ? `, type ${category}` : ''}${text_only ? ', only text' : ''})`;
@@ -230,7 +240,8 @@ A request about a job changes only that job's CV, letter and answers. ${SAVING} 
       ? [`Applications from before, to this company or for the same kind of work. \`read_item\` shows what was sent:\n${before_this.map(({ company, title, status, applied_on, documents }) => `- ${title} at ${company}${applied_on ? `, on ${applied_on}` : ''}, now ${status}${documents.length ? `: ${documents.map(({ id, slot }) => `${slot} ${id}`).join(', ')}` : ''}`).join('\n')}`]
       : []),
     ...(documents.length ? documents.map((item) => `===== Its ${item.text_only ? 'letter as text' : item.purpose === 'letter' ? 'cover letter' : 'CV'}, "${item.name}" =====\n${itemText(item)}`) : ['It has no CV and no letter yet.']),
-    answers.length ? `===== Its answers =====\n${answers.map(answerText).join('\n')}` : "It has no answers yet. If the post or the person gives the form's questions, answer those.",
+    answers.length ? `===== Its answers =====\n${answers.map(answerText).join('\n')}` : `It has no answers yet.${form?.length ? '' : " If the post or the person gives the form's questions, answer those."}`,
+    ...formText(form),
   ].join('\n\n');
 }
 
@@ -483,7 +494,7 @@ export function addJobTools(server: McpServer, store: Requests & Jobs) {
     },
     async ({ job, instructions }) => {
       const id = await store.start(job, instructions);
-      return reply(jobText(id, (await store.open(id)) as OpenJob));
+      return reply(await jobText(id, (await store.open(id)) as OpenJob));
     },
   );
 
