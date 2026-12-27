@@ -1,5 +1,5 @@
 /**
- * Job sites with a public feed of their newest jobs, read every hour. A site says what it had last time,
+ * Job sites with a public feed of their newest jobs, read every hour or twice a day. A site says what it had last time,
  * so only a job that's new is looked at, and its page is only opened when its title is one to look for.
  * All of them are about games. No Deno APIs, like run.ts. What each one allows was read on 2026-12-27:
  * https://remotegamejobs.com/robots.txt closes its links to apply (/goto/) and nothing else.

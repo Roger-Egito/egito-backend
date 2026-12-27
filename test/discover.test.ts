@@ -219,11 +219,13 @@ describe('the database', () => {
     expect(key).toMatch(/^[0-9a-f]{64}$/);
     expect((await db.query('select jobname, schedule from cron.job where jobname in (\'discover-jobs\', \'forget-old-runs\') order by jobname')).rows).toEqual([{ jobname: 'discover-jobs', schedule: '*/2 * * * *' }, { jobname: 'forget-old-runs', schedule: '17 4 * * *' }]);
   });
-  test('hands out each board once every 10 minutes', async () => {
+  test('hands out each board once every 8, 10 or 12 minutes', async () => {
     const { boards } = await claim();
     expect(boards.map(({ name, isNew }) => [name, isNew])).toEqual([['Tidepool', true], ['Driftwood', true]]);
     expect((await claim()).boards).toEqual([]);
-    expect((await db.query(`select name, extract(epoch from next_at - read_at)::int as wait from public.job_boards order by name`)).rows).toEqual([{ name: 'Driftwood', wait: 590 }, { name: 'Tidepool', wait: 590 }]);
+    const { rows } = await db.query<{ wait: number }>(`select extract(epoch from next_at - read_at)::int as wait from public.job_boards order by name`);
+    expect([470, 590, 710]).toContain(rows[0]!.wait);
+    expect(rows[1]).toEqual(rows[0]);
   });
   test('takes as many boards as one run can read, the ones that waited longest first', async () => {
     await db.exec(`truncate public.job_boards cascade;

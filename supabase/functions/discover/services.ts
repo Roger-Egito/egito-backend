@@ -169,7 +169,9 @@ export const SERVICES: Record<string, Service> = {
       // The cap is what these jobs cost, and the start. It can't charge more, whatever it finds.
       const cap = (0.01 + search.most * 0.005).toFixed(3);
       return post(`${APIFY}/acts/fantastic-jobs~advanced-linkedin-job-search-api/run-sync-get-dataset-items?maxTotalChargeUsd=${cap}`, key, {
-        timeRange: '24h',
+        // It only knows a day or a week, and the reads aren't exactly a day apart. A few jobs only have a day,
+        // so it's from the start of that one, and the ones that were found before aren't added again.
+        ...(search.now.getTime() - search.since.getTime() > DAY ? { timeRange: '7d', datePostedAfter: search.since.toISOString().slice(0, 10) } : { timeRange: '24h' }),
         limit: search.most,
         descriptionType: 'text',
         ...(search.what === 'games' ? { industryFilter: GAMES } : {}),

@@ -48,47 +48,47 @@ describe('the database', () => {
     db = await freshDb();
     await db.query(`insert into auth.users (id, email) values ($1, 'a@x.test'), ($2, 'b@x.test'), ($3, 'e@x.test')`, [OWNER, ADMIN, EDITOR]);
     await db.query(`insert into public.portfolio_members (user_id, role, email, display_name) values ($1, 'owner', 'a@x.test', 'A'), ($2, 'admin', 'b@x.test', 'B'), ($3, 'editor', 'e@x.test', 'E')`, [OWNER, ADMIN, EDITOR]);
-    // The tests say whether it's the time to rate, so they pass at any time.
-    await db.exec(`alter function public.job_is_rating_time(timestamptz) rename to real_rating_time;
-      create function public.job_is_rating_time(moment timestamptz) returns boolean language sql stable as $$ select current_setting('test.rating_time') = 'yes' $$`);
     key = (await one<{ decrypted_secret: string }>(`select decrypted_secret from vault.decrypted_secrets where name = 'discover_key'`)).decrypted_secret;
   });
   beforeEach(async () => {
-    await db.exec(`set test.rating_time = 'yes';
-      truncate public.jobs, public.job_boards cascade;
+    await db.exec(`truncate public.jobs, public.job_boards cascade;
       update public.job_search set function_url = 'https://project.test/discover', is_on = true, quiet_from = null, quiet_to = null;
       update public.job_alerts set script_url = 'https://script.google.com/macros/s/x/exec', send_to = '{a@x.test}', wait_until = '-infinity';
       update public.job_rater set fire_url = null, started_at = null, left_then = 0, wait_until = '-infinity', error = null;`);
     await runAs(db, OWNER, 'select public.job_rater_connect($1, $2)', [TASK, TOKEN]);
   });
 
-  test('starts it for new jobs, and at most once an hour', async () => {
+  test('starts it for new jobs, and at most once every two hours', async () => {
     expect([await calls(), await start()]).toEqual([0, null]);
     await add();
+    await pass('4 minutes');
     expect([await calls(), await start()]).toEqual([1, { url: TASK, token: TOKEN }]);
     await ended(null);
     await add();
+    await pass('1 hour 58 minutes');
     expect([await calls(), await start()]).toEqual([0, null]);
-    await pass('1 hour');
+    await pass('2 minutes');
     expect([await calls(), await start()]).toMatchObject([1, { url: TASK }]);
   });
-  test('starts only 10 minutes past the hour', async () => {
-    const isTime = async (clock: string) => (await one<{ got: boolean }>('select public.real_rating_time($1) as got', [`2026-12-27 ${clock}-03`])).got;
-    expect(await Promise.all(['18:00', '18:09:59', '18:10', '18:14:59', '18:15'].map(isTime))).toEqual([false, false, true, true, false]);
+  test('waits for the last job of a read, so they share a run', async () => {
     await add();
-    await db.exec(`set test.rating_time = 'no'`);
+    await pass('3 minutes');
     expect([await calls(), await start()]).toEqual([0, null]);
-    await db.exec(`set test.rating_time = 'yes'`);
+    await add();
+    await pass('3 minutes');
+    expect(await start()).toBeNull();
+    await pass('1 minute');
     expect([await calls(), await start()]).toMatchObject([1, { url: TASK }]);
   });
   test('goes on with what a run left, but not when it got nowhere', async () => {
     const [first] = [await add(), await add(), await add()];
-    await start();
-    await pass('1 hour');
+    await pass('4 minutes');
+    expect(await start()).not.toBeNull();
+    await pass('2 hours');
     expect(await start()).toBeNull();
     await rate([first, 2]);
     expect(await start()).not.toBeNull();
-    await pass('1 hour');
+    await pass('2 hours');
     expect(await start()).toBeNull();
     // Once a day it tries again anyway.
     await pass('24 hours');
@@ -96,6 +96,7 @@ describe('the database', () => {
   });
   test('does nothing in the quiet time, while the search is off, or without a task', async () => {
     await add();
+    await pass('4 minutes');
     await db.exec(`update public.job_search set quiet_from = (public.job_local(now()) - interval '1 hour')::time, quiet_to = (public.job_local(now()) + interval '1 hour')::time`);
     expect([await calls(), await start()]).toEqual([0, null]);
     await db.exec('update public.job_search set quiet_from = null, quiet_to = null, is_on = false');
@@ -105,16 +106,16 @@ describe('the database', () => {
     await db.exec(`update public.job_rater set fire_url = '${TASK}'`);
     expect(await start()).not.toBeNull();
   });
-  test('tries again in the next hour after a problem, and shows it until then', async () => {
+  test('tries again in half an hour after a problem, and shows it until then', async () => {
     await add();
+    await pass('4 minutes');
     await start();
     await ended('The routine is paused');
     expect(await start()).toBeNull();
     expect(await one('select error from public.job_rater')).toEqual({ error: 'The routine is paused' });
-    // Still this hour's time.
-    await pass('5 minutes');
+    await pass('29 minutes');
     expect(await start()).toBeNull();
-    await pass('55 minutes');
+    await pass('1 minute');
     expect(await start()).not.toBeNull();
     await ended(null);
     expect(await one('select error, started_at is not null as started from public.job_rater')).toEqual({ error: null, started: true });
@@ -122,7 +123,6 @@ describe('the database', () => {
 
   test('emails only 4 and 5 stars, the best first, once the run is done with them', async () => {
     const [good, best, fair] = [await add('Good'), await add('Best'), await add('Fair')];
-    expect(await calls()).toBe(1);
     await rate([good, 4], [best, 5], [fair, 3]);
     expect(await mail()).toBeNull();
     await pass('9 minutes');

@@ -266,9 +266,11 @@ describe('the database', () => {
   });
 
   describe('one read at a random time', () => {
-    const moments = async (days: number) => (await db.query<{ at: string }>(`select to_char(public.job_moment(t, date '2026-12-01' + n), 'HH24:MI') as at from public.job_times t, generate_series(0, $1 - 1) n where t.window_minutes is not null order by n`, [days])).rows.map(({ at }) => at);
+    const moments = async (days: number) => (await db.query<{ at: string }>(`select to_char(r, 'HH24:MI') as at from public.job_times t, generate_series(0, $1 - 1) n, public.job_runs(t, date '2026-12-01' + n) r where t.is_limited order by n`, [days])).rows.map(({ at }) => at);
     /** Whether it's due at that time in Brazil today, or as many days later. */
-    const isDue = async (time: string, later = 0) => (await db.query<{ due: boolean }>(`select public.job_is_time('gamesjobsindex', ((public.job_local(now())::date + $2::int) + $1::time) at time zone 'America/Sao_Paulo') as due`, [time, later])).rows[0]!.due;
+    const isDue = async (time: string, later = 0, minutes = 0) => (await db.query<{ due: boolean }>(`select public.job_is_time('gamesjobsindex', ((public.job_local(now())::date + $2::int) + $1::time + make_interval(mins => $3)) at time zone 'America/Sao_Paulo') as due`, [time, later, minutes])).rows[0]!.due;
+    /** Its moment today, or as many days later. */
+    const today = async (later = 0) => (await db.query<{ at: string }>(`select to_char(r, 'HH24:MI') as at from public.job_times t, public.job_runs(t, public.job_local(now())::date + $1::int) r where t.is_limited`, [later])).rows[0]!.at;
     beforeEach(() => db.exec(`update public.job_services set is_on = via = 'gamesjobsindex', started_at = null; update public.job_search set quiet_from = null, quiet_to = null;
       update public.job_times set first_run = '04:00', counted_from = now() - interval '2 days', asked_at = null where via = 'gamesjobsindex'`));
 
@@ -279,15 +281,16 @@ describe('the database', () => {
       expect([all.some((at) => at < '04:30'), all.some((at) => at >= '07:30')]).toEqual([true, true]);
       expect(await moments(200)).toEqual(all);
     });
-    test("it's due from its moment until the window ends, and not after", async () => {
-      expect([await isDue('03:59'), await isDue('07:59'), await isDue('08:00'), await isDue('20:00')]).toEqual([false, true, false, false]);
+    test("it's due for an hour from its moment, and not after", async () => {
+      const at = await today();
+      expect([await isDue(at, 0, -1), await isDue(at), await isDue(at, 0, 59), await isDue(at, 0, 60), await isDue('20:00')]).toEqual([false, true, true, false, false]);
     });
     test('a day that was read is over, whatever changes after', async () => {
       await db.exec(`update public.job_services set started_at = (public.job_local(now())::date + time '00:01') at time zone 'America/Sao_Paulo' where via = 'gamesjobsindex'`);
-      expect([await isDue('07:59'), await isDue('07:59', 1)]).toEqual([false, true]);
+      expect([await isDue(await today()), await isDue(await today(1), 1)]).toEqual([false, true]);
       await runAs(db, OWNER, `select public.job_set_times('gamesjobsindex', '10:00', null)`);
       await db.exec(`update public.job_times set counted_from = now() - interval '2 days'`);
-      expect([await isDue('13:59'), await isDue('13:59', 1)]).toEqual([false, true]);
+      expect([await isDue(await today()), await isDue(await today(1), 1)]).toEqual([false, true]);
     });
     test("can't be searched by hand, alone or with all", async () => {
       await expect(runAs(db, OWNER, `select public.job_search_now('gamesjobsindex')`)).rejects.toThrow('only read once a day');
@@ -298,16 +301,14 @@ describe('the database', () => {
     test('the whole window stays out of the quiet time and in the day', async () => {
       await expect(runAs(db, OWNER, `select public.job_set_quiet('07:00', '07:30')`)).rejects.toThrow('gamesjobsindex');
       await runAs(db, OWNER, `select public.job_set_quiet('23:00', '04:00')`);
-      await expect(runAs(db, OWNER, `select public.job_set_times('gamesjobsindex', '19:30', null)`)).rejects.toThrow('quiet time');
-      await expect(runAs(db, OWNER, `select public.job_set_times('gamesjobsindex', '20:01', null)`)).rejects.toThrow('same day');
+      await expect(runAs(db, OWNER, `select public.job_set_times('gamesjobsindex', '12:00', null)`)).rejects.toThrow('quiet time');
+      await expect(runAs(db, OWNER, `select public.job_set_times('gamesjobsindex', '13:00', null)`)).rejects.toThrow('start by 12:00');
       await runAs(db, OWNER, `select public.job_set_times('gamesjobsindex', '05:00', null)`);
     });
     // Last, since it changes the schedule itself.
     test('handing it out counts as the read of the day, even if the run breaks', async () => {
-      // Any time of the day is in the window here, and its moment has passed.
-      await db.exec(`alter table public.job_times drop constraint job_times_window, drop constraint job_times_window_minutes_check;
-        update public.job_times set first_run = '00:00', window_minutes = 1440 where via = 'gamesjobsindex';
-        create or replace function public.job_moment(t public.job_times, day date) returns timestamp language sql stable set search_path = '' as 'select day::timestamp'`);
+      // Its moment is right now.
+      await db.exec(`create or replace function public.job_moment(starts timestamp, window_minutes int) returns timestamp language sql stable set search_path = '' as 'select public.job_local(now())'`);
       await db.exec(`update public.job_times set counted_from = now() - interval '2 days'`);
       expect((await next())?.via).toBe('gamesjobsindex');
       await db.exec(`update public.job_services set busy_until = null; update public.job_times set counted_from = now() - interval '2 days'`);

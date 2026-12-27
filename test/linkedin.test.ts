@@ -101,12 +101,12 @@ describe('the database', () => {
     await runAs(db, OWNER, 'update public.job_alerts set reads_linkedin = true');
   });
 
-  test('is read every 10 minutes, and only while it is on', async () => {
+  test('is read every 8, 10 or 12 minutes, and only while it is on', async () => {
     await db.exec('select public.discover_start()');
     expect(await one('select count(*)::int as n from net.calls')).toEqual({ n: 1 });
     expect(await next()).toMatchObject({ url: SCRIPT, key: KEY, fields: { tidepool: 'games' }, rules: { years: 5 } });
     expect(await next()).toBeNull();
-    expect(await one('select extract(epoch from linkedin_next_at - now())::int / 60 as wait from public.job_alerts')).toEqual({ wait: 9 });
+    expect([7, 9, 11]).toContain((await one<{ wait: number }>('select extract(epoch from linkedin_next_at - now())::int / 60 as wait from public.job_alerts')).wait);
     for (const off of ['update public.job_alerts set reads_linkedin = false', 'update public.job_alerts set reads_linkedin = true; update public.job_search set is_on = false']) {
       await db.exec(`update public.job_alerts set linkedin_next_at = now(); ${off}`);
       expect(await next()).toBeNull();

@@ -64,6 +64,17 @@ describe('the services', () => {
     expect(read.jobs[1]).toMatchObject({ url: 'https://www.linkedin.com/jobs/view/6' });
     expect(read.jobs.slice(0, 1)).toMatchObject([{ company: 'Tidepool', url: 'https://www.linkedin.com/jobs/view/5', place: 'Oslo, Norway', pay: '10 to 20 NOK per hour', reach: 'open', people: [{ name: 'Ana Reef', url: 'https://www.linkedin.com/in/ana-reef', role: '' }] }]);
   });
+  test('Fantastic Jobs looks further back when its last read was over a day ago', async () => {
+    const asks = async (at: string) => {
+      const { calls, world } = service([]);
+      await readService(due({ via: 'fantastic', limit: 7500, searched: { 'games home': at, 'games remote': at } }), world, LATER);
+      return calls[0]!.body;
+    };
+    const ago = (hours: number) => new Date(NOW.getTime() - hours * 60 * 60 * 1000).toISOString();
+    expect(await asks(ago(28))).toMatchObject({ timeRange: '7d', datePostedAfter: ago(28).slice(0, 10) });
+    expect(await asks(ago(20))).toMatchObject({ timeRange: '24h' });
+    expect(await asks(ago(20))).not.toHaveProperty('datePostedAfter');
+  });
   test('the LinkedIn Jobs Scraper starts its searches, and collects them later', async () => {
     const start = service({ data: { id: 'run1' } }, { data: { id: 'run2' } });
     const first = await readService(due({ via: 'bebity', limit: 1550, searched: { 'games home': '2026-12-20T12:00:00.000Z', 'games remote': '2026-12-25T11:59:00.000Z' } }), start.world, LATER);

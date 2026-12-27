@@ -34,6 +34,7 @@ in the other.
 | `supabase/migrations/*_job_sources.sql` | Every source that had each job, the jobs that didn't match, and the services that sell job posts |
 | `supabase/migrations/*_job_dates.sql` | When each job was posted and last edited |
 | `supabase/migrations/*_job_times.sql` | When each source is read, the quiet time, and searches started by hand |
+| `supabase/migrations/*_job_shared_times.sql` | The random times that the sources share, and when each is next read |
 | `supabase/migrations/*_owner_emails.sql` | Only the Owner sees people's email addresses |
 | `supabase/functions/portfolio` | The portfolio panel's Edge Function: reads the site, commits to `draft`, publishes |
 | `supabase/functions/wander-sheets` | Reads and writes Wander Data for Wander's Editor, so no Google token reaches the browser |
@@ -310,9 +311,15 @@ Nothing is read until that file is loaded, once. After that, the panel's Jobs pa
 `job_times` has a row for each source: the studios' boards, LinkedIn's emails and each service. All times
 are Brazil's (`job_local`), and so is the day a service's share is counted by.
 
-- **First and last run.** The boards and the emails are read every 10 minutes between them (`job_is_open`).
-  A service runs at the first one and then at each step after it, up to the last (`job_is_time`). A run
-  that was missed starts as soon as it can. Without times, it's all day.
+- **First and last run.** The boards and the emails are read 8, 10 or 12 minutes after the last time
+  (`job_soon`), between them (`job_is_open`). A service runs in the hour of the first one and then at each step
+  after it, up to the last (`job_runs`). A run that was missed starts as soon as it can. Without times, it's all day.
+- **Random times, together.** Each hour has its own random minute, and every service read in that hour is read
+  at it (`job_moment`). The ones read once a day also share the hour, a random one of the 4 after their first
+  run. Work With Indies is read twice: with those, and in the 4 hours that start 8 hours later. The times come from
+  `job_search.seed`, so they're known ahead, and `job_next_reads` tells the panel the next one of each.
+- **Shared settings.** `job_set_times` changes all that are read as often as each other, and the ones read once
+  or twice a day all start together.
 - **Quiet time** (`job_search.quiet_from`). No run starts in it. A search that already started is still
   collected.
 - **By hand** (`job_search_now`). It runs in the quiet time too, counts toward the limits and leaves the
@@ -324,11 +331,11 @@ isn't one of the steps. A change only counts for the runs after it, so it never 
 #### Stars for them
 
 When there are jobs without stars, `discover` starts a cloud task of the Owner's Claude account that rates
-them through the career connector (`discover_rater`, `rater.ts`). It only starts 10 minutes
-past the hour (`job_is_rating_time`), after the searches of the full hour, never in the quiet time or while the
-search is paused, and uses that account's plan. A run that couldn't rate some jobs is only repeated for them
-when a new job comes, or after a day. If it doesn't start, the panel says why and the next try is 10 past the
-next hour. The stars wait for a yes on the Changes page, like any others from Claude.
+them through the career connector (`discover_rater`, `rater.ts`). It uses that account's plan, so
+new jobs share a run: it starts 4 minutes after the last one came in, at most once every two hours
+(`job_rater_due`), and never in the quiet time or while the search is paused. A run that couldn't rate some jobs is only repeated for them
+when a new job comes, or after a day. If it doesn't start, the panel says why and the next try is in
+half an hour. The stars wait for a yes on the Changes page, like any others from Claude.
 
 To set it up on [claude.ai/code/routines](https://claude.ai/code/routines):
 
@@ -405,8 +412,8 @@ hand, and nothing here sends anything.
 
 #### Job sites with a feed
 
-Remote Game Jobs, Work With Indies and GameJobs.co have a public feed, which `discover` reads every hour
-(`sites.ts`). They're rows of `job_services` with no key and no limit, and they start off. Only the jobs that
+Remote Game Jobs, Work With Indies and GameJobs.co have a public feed, which `discover` reads every hour, or
+twice a day for Work With Indies (`sites.ts`). They're rows of `job_services` with no key and no limit, and they start off. Only the jobs that
 the feed didn't have last time (`seen`) are looked at, and a job's page is only opened when its title is one to
 look for, up to 25 in a run and one a second. A refusal stops the run.
 
@@ -415,9 +422,8 @@ Work With Indies' terms forbid crawling, so only its feed is read, and its jobs 
 #### Games Jobs Index
 
 `gamesindex.ts` reads the one file that has every open job at the studios it follows. Its owner agreed to one
-read a day at a random time, so `job_times.window_minutes` gives it a window instead of a time, and
-`job_moment` picks the moment of each day in it. A day's moment never changes, and a day that had a read is
-over, even when the read failed. "Search now" leaves it out.
+read a day at a random time, so it's `job_times.is_limited`: it's only read in the hour after its moment, and a
+day that had a read is over, even when the read failed. "Search now" leaves it out.
 
 The first read goes through the whole file, and the next ones only through what the Index added since
 (`searched.until`). The file only has the start of each post, so a job that depends on the rest says so.
