@@ -503,6 +503,18 @@ describe('commit', () => {
     expect(gh.pulls).toHaveLength(1);
   });
 
+  test('refuses a file that was replaced while the commit was reading it, and commits nothing', async () => {
+    store.add('src/content/games/destrua.webp', 'file', 'approved', await shaOf('main', 'src/content/games/destrua.webp'));
+    const media = store.media.bind(store);
+    store.media = async (path) => {
+      store.add(path, 'file', 'swapped', await shaOf('main', path), 'ed', false);
+      return media(path);
+    };
+    await expect(commit(gh, store)).rejects.toMatchObject({ status: 409, details: { files: ['src/content/games/destrua.webp'] } });
+    expect(await shaOf('draft', 'src/content/games/destrua.webp')).toBe(await shaOf('main', 'src/content/games/destrua.webp'));
+    expect(store.rows).toMatchObject([{ path: 'src/content/games/destrua.webp', approvedAt: null }]);
+  });
+
   test("doesn't clear a change saved again while the commit ran", async () => {
     store.add('src/content/games/destrua.mdx', 'text', 'first', await shaOf('main', 'src/content/games/destrua.mdx'));
     const changes = store.changes.bind(store);

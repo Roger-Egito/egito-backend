@@ -99,6 +99,15 @@ describe('asking for a PDF to replace one on the site', () => {
     expect(await board()).toMatchObject([{ cv_id: other, updated_by: OWNER, is_ready: true, is_approved: false }]);
   });
 
+  test("a file put straight in the bucket over it isn't that CV's PDF, and needs a new approval", async () => {
+    const upload = (sql: string) => as(ADMIN, sql, [DESIGNER]);
+    await upload(`insert into storage.objects (bucket_id, name) values ('portfolio-media', $1)`);
+    await put(cv, DESIGNER);
+    await approve(DESIGNER);
+    await upload(`update storage.objects set metadata = '{"eTag": "new"}' where name = $1`);
+    expect(await board()).toMatchObject([{ cv_id: null, cv_version: null, cv_layout_id: null, cv_layout_version: null, is_ready: false, is_approved: false }]);
+  });
+
   test('needs versions that are still in the history, and keeps them there', async () => {
     await refused(() => put(cv, DESIGNER, ADMIN, 9), /Someone changed this CV/);
     await refused(() => as(ADMIN, 'select public.cv_put_on_site($1, $2, 1, 9, null)', [cv, DESIGNER]), /Someone changed the layout/);

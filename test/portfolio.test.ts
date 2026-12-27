@@ -500,6 +500,49 @@ describe('approving and sending back', () => {
     expect(await row()).toMatchObject({ ready: false, approved: false, approved_by: null, updated_by: MODERATOR });
   });
 
+  describe('a file put straight in the bucket', () => {
+    const COVER = 'src/content/games/cursed-blight.webp';
+    const replace = (user: string, name: string) => as(user, `update storage.objects set metadata = '{"eTag": "new"}', owner_id = $2 where name = $1`, [name, user]);
+
+    test('takes the approval off the change it belongs to, and says who put it there', async () => {
+      await upload(EDITOR, COVER);
+      await save(EDITOR, COVER, 'file', null);
+      await setReady(EDITOR, [COVER], true);
+      await approve(ADMIN, [COVER], true);
+      const before = await row(COVER);
+      expect(before).toMatchObject({ approved: true });
+      await replace(MODERATOR, COVER);
+      expect(await row(COVER)).toMatchObject({ ready: false, approved: false, approved_by: null, updated_by: MODERATOR });
+      expect((await row(COVER)).updated_at).not.toBe(before.updated_at);
+    });
+
+    test("can't be approved by someone who was looking at the one before", async () => {
+      await upload(ADMIN, COVER);
+      await save(ADMIN, COVER, 'file', null);
+      const seen = (await row(COVER)).updated_at;
+      await replace(EDITOR, COVER);
+      await expect(as(OWNER, 'select public.portfolio_approve($1, true, $2::timestamptz[])', [[COVER], [seen]])).rejects.toThrow(/while you were reading it/);
+    });
+
+    test('names its uploader when Storage finishes the upload as itself, and keeps the last person when nobody uploaded it', async () => {
+      await upload(EDITOR, COVER);
+      await save(EDITOR, COVER, 'file', null);
+      await db.query(`select set_config('request.jwt.claim.sub', '', false)`);
+      await db.query(`update storage.objects set owner_id = $1 where name = $2`, [MODERATOR, COVER]);
+      expect(await row(COVER)).toMatchObject({ updated_by: MODERATOR });
+      await db.query(`update storage.objects set owner_id = null where name = $1`, [COVER]);
+      expect(await row(COVER)).toMatchObject({ updated_by: MODERATOR });
+    });
+
+    test('leaves the other changes and the other buckets alone', async () => {
+      await save(ADMIN, PAGE, 'text', 'x');
+      await approve(ADMIN, [PAGE], true);
+      await upload(EDITOR, COVER);
+      await db.query(`insert into storage.objects (bucket_id, name) values ('claude-files', $1)`, [PAGE]);
+      expect(await row()).toMatchObject({ approved: true });
+    });
+  });
+
   test("a change nobody marked ready can't be approved, unless an Admin or the Owner saved it", async () => {
     await save(EDITOR, PAGE, 'text', 'x');
     await expect(approve(ADMIN, [PAGE], true)).rejects.toThrow(/marked ready/);

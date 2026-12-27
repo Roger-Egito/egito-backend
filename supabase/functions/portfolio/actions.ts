@@ -221,6 +221,13 @@ export async function commit(gh: GitHubApi, store: Store, only?: string[]): Prom
   for (const change of allowed.filter((c) => c.kind === 'file')) {
     blobs.set(change.path, await gh.createBlob(toBase64(await store.media(change.path))));
   }
+  // A new file over one of these takes its approval off, so asking again after reading them says
+  // whether what was read is what was approved.
+  if (blobs.size) {
+    const now = new Map((await store.changes()).map((change) => [change.path, change]));
+    const swapped = allowed.filter((change) => blobs.has(change.path) && (now.get(change.path)?.updatedAt !== change.updatedAt || now.get(change.path)?.approvedAt === null)).map((change) => change.path);
+    if (swapped.length) throw new Refusal(409, 'Someone changed these files while they were being published. Look at the new versions first.', { files: swapped });
+  }
   const entries = treeEntries(allowed, tree, blobs);
   const files = entries.map((entry) => entry.path);
   const finish = async () => {
