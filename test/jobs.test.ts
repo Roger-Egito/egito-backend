@@ -441,6 +441,110 @@ describe('what Claude asks for about the jobs', () => {
   });
 });
 
+/** A job whose drafts Claude finished, waiting on the Changes page. */
+const drafted = async (fields: Record<string, unknown> = {}) => {
+  const job = await add(fields);
+  const request = requestIn(await call('open_job', { job }));
+  const cv = madeId(await call('duplicate_item', { request, kind: 'cv', id: main, name: 'Tin Robot CV' }));
+  const letter = madeId(await call('create_item', { request, kind: 'cv', name: 'Tin Robot letter', content: 'Hi!\n', details: { layout: letterLayout } }));
+  await call('save_answers', { request, answers: [{ question: 'Why us?', kind: 'why_us', answer: 'I like tactics games.' }] });
+  await call('finish_request', { request, outcome: 'done', summary: 'All drafted.' });
+  return { job, request, cv, letter };
+};
+const draftsOf = async (job: string) => [await as(ADMIN, 'select * from public.job_documents where job_id = $1', [job]), await as(ADMIN, 'select * from public.job_answers where job_id = $1', [job])].map((rows) => rows.length);
+
+describe("discarding a job's drafts", () => {
+  test('takes the CV, the letter and the answers along, and leaves the job without them', async () => {
+    const { job, request, cv, letter } = await drafted();
+    const folder = (await jobOf(job)).folder_id;
+    const [card] = await proposed();
+    await expect(decide('decline', card!, EDITOR)).rejects.toThrow(/Only the Owner and Admins/);
+    await decide('decline', card!);
+    expect(await draftsOf(job)).toEqual([0, 0]);
+    for (const id of [cv, letter]) expect(await docOf(id)).toMatchObject({ for_job: false, status: 'trashed' });
+    expect(await jobOf(job)).toMatchObject({ status: 'new', folder_id: null });
+    expect(await one('select count(*)::int as n from public.cv_folders where id = $1', [folder])).toEqual({ n: 0 });
+    expect(await docOf(main)).toMatchObject({ status: 'active' });
+    // Nothing of it is left on the Changes page, or for Claude to go on with.
+    expect(await proposed()).toEqual([]);
+    expect((await as<{ r: unknown[] }>(ADMIN, 'select public.cv_waiting() as r'))[0]!.r).toEqual([]);
+    expect(await one('select count(*)::int as n from public.claude_actions where request_id = $1 and settled_at is null', [request])).toEqual({ n: 0 });
+    expect(await events(job)).toContain('discarded');
+    // It can be deleted for good, like anything in the trash.
+    await as(ADMIN, 'delete from public.cv_documents where id = $1', [cv]);
+    expect(await docOf(cv)).toBeUndefined();
+  });
+
+  test('keeps a document that a person wants to keep, as one of the library', async () => {
+    const { job, cv, letter } = await drafted();
+    const [{ id, revision }] = (await proposed()) as [Waiting];
+    const { folder_id } = await jobOf(job);
+    // Someone else's document isn't part of this, whatever is asked.
+    await as(ADMIN, 'select public.job_decline($1, $2, $3)', [id, revision, [cv, main]]);
+    expect(await draftsOf(job)).toEqual([0, 0]);
+    expect(await docOf(cv)).toMatchObject({ for_job: false, status: 'active', folder_id });
+    expect(await docOf(letter)).toMatchObject({ for_job: false, status: 'trashed' });
+    expect((await as<{ r: unknown[] }>(ADMIN, 'select public.cv_waiting() as r'))[0]!.r).toEqual([]);
+    // It can go with a job again, or change like any other.
+    await type(cv, 'More');
+    expect((await as<{ r: unknown[] }>(ADMIN, 'select public.cv_waiting() as r'))[0]!.r).toHaveLength(1);
+    await as(ADMIN, 'select public.job_attach($1, $2)', [job, cv]);
+    expect(await draftsOf(job)).toEqual([1, 0]);
+  });
+
+  test('Claude only drafts it again when someone asks for that job', async () => {
+    const { job } = await drafted();
+    await decide('decline', (await proposed())[0]!);
+    expect(await call('list_jobs')).toBe('No job is waiting for you.');
+    const request = requestIn(await call('open_job', { job }));
+    await call('save_answers', { request, answers: [{ question: 'Why us?', kind: 'why_us', answer: 'Another try.' }] });
+    expect(await draftsOf(job)).toEqual([0, 1]);
+  });
+
+  test('stops a Claude that is still changing them', async () => {
+    const { job } = await drafted();
+    const request = requestIn(await call('open_job', { job, instructions: 'Make the letter shorter' }));
+    await decide('decline', (await proposed())[0]!);
+    await expect(call('save_answers', { request, answers: [{ question: 'Why us?', kind: 'why_us', answer: 'Late.' }] })).rejects.toThrow(/was stopped/);
+    expect(await draftsOf(job)).toEqual([0, 0]);
+  });
+
+  test('keeps a folder where someone keeps something else', async () => {
+    const { job, letter } = await drafted();
+    const { folder_id } = await jobOf(job);
+    const mine = await newDoc('Mine');
+    await as(ADMIN, 'update public.cv_documents set folder_id = $1 where id = $2', [folder_id, mine]);
+    await decide('decline', (await proposed())[0]!);
+    expect((await jobOf(job)).folder_id).toBe(folder_id);
+    expect(await docOf(mine)).toMatchObject({ status: 'active', folder_id });
+    expect(await docOf(letter)).toMatchObject({ status: 'trashed' });
+  });
+
+  test('leaves the drafts of a job that someone moved since, and of any other card', async () => {
+    const { job } = await drafted();
+    await move(job, 'needs');
+    await decide('decline', (await proposed())[0]!);
+    expect(await draftsOf(job)).toEqual([2, 1]);
+    const other = await add({ title: 'Other' });
+    await answer(other, 'Why us?', 'Because.');
+    await call('change_job_status', { job: other, status: 'skipped', note: 'Too far' });
+    await decide('decline', (await proposed())[0]!);
+    expect(await draftsOf(other)).toEqual([0, 1]);
+  });
+
+  test('rejecting the job takes its card along, and its documents out of the library, until it comes back', async () => {
+    const { job, cv } = await drafted();
+    await move(job, 'skipped', 'Not for me');
+    expect(await proposed()).toEqual([]);
+    expect(await docOf(cv)).toMatchObject({ status: 'archived' });
+    await move(job, 'new');
+    expect([(await jobOf(job)).status, (await docOf(cv)).status]).toEqual(['ready', 'active']);
+    await call('change_job_status', { job, status: 'expired' });
+    await approve(job, 'status');
+    expect(await one('select is_approved from public.job_proposals where job_id = $1 and data ->> \'status\' = \'expired\'', [job])).toEqual({ is_approved: true });
+  });
+});
+
 describe('rating many jobs', () => {
   const rated = () => as<{ title: string; fit: number | null }>(ADMIN, 'select title, fit from public.jobs order by title');
   const all = async (verdict: boolean, user = ADMIN, claude = false) => as(user, 'select public.job_decide_many($1, $2)', [JSON.stringify(Object.fromEntries((await proposed()).map(({ id, revision }) => [id, revision]))), verdict], claude);
@@ -682,4 +786,34 @@ describe('facts', () => {
   test('that one has, said another way, are fine', () => {
     expect(unsourced('#set text(size: 11pt)\nI have 2 years of studio experience, and led four programmers on #game("Snake") in 2D. example.com/page_one #link(site("games/snake/"))', sources)).toEqual([]);
   });
+});
+
+test('the drafts left behind by a card discarded before that was so are thrown away too', async () => {
+  const [left, again, approved] = [1, 2, 3].map((n) => `00000000-0000-0000-0000-00000000010${n}`) as [string, string, string];
+  const old = await freshDb({
+    of: '20261231000000_job_discard.sql',
+    run: async (before) => {
+      await before.query(`insert into auth.users (id, email) values ($1, 'o@x.com')`, [OWNER]);
+      for (const [index, job] of [left, again, approved].entries()) {
+        await before.query(`insert into public.jobs (id, company, title) values ($1, 'Tin Robot', $2)`, [job, `Job ${index}`]);
+        await before.query(`insert into public.job_answers (job_id, question, answer) values ($1, 'Why us?', 'Because.')`, [job]);
+        await before.query(`with made as (insert into public.cv_documents (kind, name, content) values ('cv', $2, 'Words') returning id) insert into public.job_documents (document_id, job_id, slot) select id, $1::uuid, 'cv' from made`, [job, `CV ${index}`]);
+        await before.query(`update public.cv_documents set for_job = true where name = $1`, [`CV ${index}`]);
+        await before.query(`insert into public.job_proposals (what, job_id, data, seen, author, decided_at, is_approved) values ('status', $1, '{"status": "ready"}', 'new', $2, now() - interval '1 hour', $3)`, [job, OWNER, job === approved]);
+      }
+      // Someone went back to this one.
+      await before.query(`insert into public.claude_requests (job_id, instructions, asked_by) values ($1, 'Try again', $2)`, [again, OWNER]);
+    },
+  });
+  try {
+    const rows = async <T>(sql: string) => (await old.query<T>(sql)).rows;
+    expect(await rows(`select name, status, for_job from public.cv_documents where name like 'CV _' order by name`)).toEqual([
+      { name: 'CV 0', status: 'trashed', for_job: false },
+      { name: 'CV 1', status: 'active', for_job: true },
+      { name: 'CV 2', status: 'active', for_job: true },
+    ]);
+    expect((await rows<{ job_id: string }>('select job_id from public.job_answers order by job_id')).map(({ job_id }) => job_id)).toEqual([again, approved]);
+  } finally {
+    await old.close();
+  }
 });
