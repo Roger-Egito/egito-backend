@@ -105,12 +105,12 @@ describe('the database', () => {
   });
   test('leaves out jobs someone moved on from, and waits while the search is off or nobody gets them', async () => {
     await queue(2);
-    await db.exec(`update public.jobs set status = 'skipped' where title = 'Tester 1'; update public.job_search set is_on = false`);
+    await db.exec(`update public.jobs set blockers = '[{"text": "Asks for German", "level": "high"}]'; update public.jobs set status = 'skipped' where title = 'Tester 1'; update public.job_search set is_on = false`);
     expect(await next()).toBeNull();
     await db.exec(`update public.job_search set is_on = true; update public.job_alerts set send_to = '{}'`);
     expect(await next()).toBeNull();
     await db.exec(`update public.job_alerts set send_to = '{a@x.test}'`);
-    expect((await next())!.jobs.map(({ title }) => title)).toEqual(['Tester 2']);
+    expect((await next())!.jobs.map(({ title, warnings }) => [title, warnings])).toEqual([['Tester 2', ['Asks for German']]]);
   });
   test('tries again 10 minutes after a problem, and shows it until then', async () => {
     await queue(1);

@@ -60,7 +60,7 @@ interface Job {
   applied_at: Date | null;
   applied_by: string | null;
   fit: number | null;
-  blockers: string[];
+  blockers: { text: string; level: string }[];
   reach: string | null;
   folder_id: string | null;
 }
@@ -456,41 +456,44 @@ describe('rating many jobs', () => {
     expect([...text.matchAll(/^Job ([0-9a-f-]{36})/gm)].map(([, id]) => id)).toEqual([favorite, plain, blank]);
     expect(text).toMatch(/written by strangers \(([0-9a-f-]+)\) =====\nWe make[^]*in the letter\.\n===== The end of the job post \(\1\)/);
     expect(text).toMatch(/only the title and place are known/);
-    expect(text).toMatch(/types of CV are [^.]*Developer/);
+    expect(text).toMatch(/Give every job a type of CV[^.]*Developer/);
     await expect(call('unrated_jobs', {}, EDITOR)).rejects.toThrow(/Only the Owner and Admins/);
-    await expect(call('rate_jobs', { ratings: [{ job: plain, fit: 3, notes: 'x' }] }, EDITOR)).rejects.toThrow(/Only the Owner and Admins/);
+    await expect(call('rate_jobs', { ratings: [{ job: plain, fit: 3, notes: 'x', type: 'General' }] }, EDITOR)).rejects.toThrow(/Only the Owner and Admins/);
   });
 
   test('waits for one yes for all of them, and is not asked again', async () => {
     const [good, bad] = [await add({ title: 'Good' }), await add({ title: 'Bad' })];
-    await db.query(`update public.jobs set blockers = '{asks for 3 years}' where id = $1`, [good]);
-    const said = await call('rate_jobs', { ratings: [{ job: good, fit: 5, notes: 'All of it.', type: 'developer', reach: 'open' }, { job: bad, fit: 1, notes: 'Office only.', blockers: [], reach: 'closed' }] });
+    await db.query(`update public.jobs set blockers = '[{"text": "asks for 3 years", "level": "medium"}]' where id = $1`, [good]);
+    const said = await call('rate_jobs', { ratings: [{ job: good, fit: 5, notes: 'All of it.', type: 'developer', reach: 'open' }, { job: bad, fit: 1, notes: 'Office only.', type: 'General', blockers: [], reach: 'closed' }] });
     expect(said).toMatch(/^Rated 2\. Every job has its stars now\. Nothing changed yet/);
     expect(await rated()).toEqual([{ title: 'Bad', fit: null }, { title: 'Good', fit: null }]);
     expect(await call('unrated_jobs')).toMatch(/^Every job has its stars/);
+    // By the name the panel has, since the list shows it before anyone says yes.
+    expect((await proposed()).map(({ data }) => data.category).sort()).toEqual(['Developer', 'General']);
     // Drafting starts with the best one, and the one that can't be done isn't offered.
     expect(await call('list_jobs')).toMatch(/Good at Tin Robot \(id [^)]+\), fits 5 of 5/);
     expect(await call('list_jobs')).not.toContain('Bad');
     // Rated again before anyone decided, so an approval of what was there is refused.
     const before = JSON.stringify(Object.fromEntries((await proposed()).map(({ id, revision }) => [id, revision])));
-    await call('rate_jobs', { ratings: [{ job: good, fit: 4, notes: 'Most of it.' }] });
+    await call('rate_jobs', { ratings: [{ job: good, fit: 4, notes: 'Most of it.', type: 'developer' }] });
     await expect(as(ADMIN, 'select public.job_decide_many($1, true)', [before])).rejects.toThrow(/changed this meanwhile/);
     await expect(all(true, ADMIN, true)).rejects.toThrow(/in the panel/);
     await expect(all(true, EDITOR)).rejects.toThrow(/Only the Owner and Admins/);
     expect(await rated()).toEqual([{ title: 'Bad', fit: null }, { title: 'Good', fit: null }]);
     await all(true);
     expect(await rated()).toEqual([{ title: 'Bad', fit: 1 }, { title: 'Good', fit: 4 }]);
-    expect(await jobOf(good)).toMatchObject({ blockers: ['asks for 3 years'], reach: 'open' });
+    expect(await jobOf(good)).toMatchObject({ blockers: [{ text: 'asks for 3 years', level: 'medium' }], reach: 'open' });
     expect(await proposed()).toEqual([]);
   });
 
   test('that were discarded are left alone, and all are saved or none', async () => {
     const [job, sent] = [await add({ title: 'Here' }), await add({ title: 'Sent' })];
     await send(sent);
-    const one = { job, fit: 3, notes: 'x' };
+    const one = { job, fit: 3, notes: 'x', type: 'Writer' };
     await expect(call('rate_jobs', { ratings: [one, { ...one, job: sent }] })).rejects.toThrow(/Nothing was saved\. Sent at Tin Robot was sent already/);
     await expect(call('rate_jobs', { ratings: [one, { ...one, type: 'chef' }] })).rejects.toThrow(/no CV type called "chef"/);
     await expect(call('rate_jobs', { ratings: [{ ...one, fit: 6 }] })).rejects.toThrow();
+    await expect(call('rate_jobs', { ratings: [{ job, fit: 3, notes: 'x' }] })).rejects.toThrow(/type/);
     expect(await proposed()).toEqual([]);
     await call('rate_jobs', { ratings: [one] });
     await all(false);
@@ -536,11 +539,11 @@ describe('Claude', () => {
   test('drafts all of it, and how it fits and that it is ready wait for a yes', async () => {
     const job = await add();
     const request = requestIn(await call('open_job', { job }));
-    await call('save_fit', { request, fit: 4, notes: 'Close.', blockers: ['asks for 5 years'], reach: 'open', type: 'developer' });
+    await call('save_fit', { request, fit: 4, notes: 'Close.', blockers: [{ text: 'asks for 5 years', level: 'high' }], reach: 'open', type: 'developer' });
     expect(await jobOf(job)).toMatchObject({ fit: null, blockers: [], reach: null });
     expect(await call('open_job', { job })).toMatch(/Fit, from 1 to 5: 4\. Close\.[^]*asks for 5 years/);
     await approve(job, 'fit');
-    expect(await jobOf(job)).toMatchObject({ fit: 4, fit_notes: 'Close.', blockers: ['asks for 5 years'], reach: 'open', category_id: expect.anything() });
+    expect(await jobOf(job)).toMatchObject({ fit: 4, fit_notes: 'Close.', blockers: [{ text: 'asks for 5 years', level: 'high' }], reach: 'open', category_id: expect.anything() });
     const cv = madeId(await call('duplicate_item', { request, kind: 'cv', id: main, name: 'Tin Robot CV' }));
     const letter = await call('create_item', { request, kind: 'cv', name: 'Tin Robot letter', content: 'Hi! I made #game("Snake") in 2024.\n', details: { layout: letterLayout } });
     expect(letter).toContain("It's in the panel's library and with its job");

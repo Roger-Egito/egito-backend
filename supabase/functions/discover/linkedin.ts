@@ -23,7 +23,7 @@ export interface MailRead extends Sorted {
 const LINK = /https?:\/\/(?:[a-z]+\.)?linkedin\.com\/(?:comm\/)?jobs\/view\/(?:[^\s/?]*-)?(\d+)[^\s>)\]]*/gi;
 /** What the email says before its first job, when no blank line keeps it apart. */
 const HEADING = /^(your job alerts?|seus? alertas? de (vagas?|emprego)) (for|for:|para|de)\b/i;
-const NOT_READ = "Only LinkedIn's title and place were checked, not the post";
+const NOT_READ = { text: "Only LinkedIn's title and place were checked, not the post", level: 'low' as const };
 
 /**
  * An alert email as plain text has the title, the company and the place of each job on a line of

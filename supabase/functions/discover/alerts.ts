@@ -3,7 +3,8 @@ import type { Verdict } from './filter.ts';
 import type { World } from './run.ts';
 import { askScript, type Script } from './script.ts';
 
-export interface AlertJob extends Pick<Verdict, 'reach' | 'why' | 'warnings'> {
+export interface AlertJob extends Pick<Verdict, 'reach' | 'why'> {
+  warnings: string[];
   id: string;
   url: string;
   title: string;

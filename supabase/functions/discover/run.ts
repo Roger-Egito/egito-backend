@@ -18,7 +18,7 @@ export interface DueBoard extends Board {
   /** The last edit among its posts that was saved, or null when none of their dates were yet. */
   datedAt: string | null;
 }
-export interface FoundJob extends Pick<Listed, 'title' | 'url' | 'place' | 'posted' | 'edited' | 'pay'>, Pick<Verdict, 'reach' | 'why' | 'warnings'> {
+export interface FoundJob extends Pick<Listed, 'title' | 'url' | 'place' | 'posted' | 'edited' | 'pay'>, Pick<Verdict, 'reach' | 'why' | 'isRemote' | 'warnings'> {
   text: string;
   /** Whether it goes out as an alert. */
   alert: boolean;
@@ -142,11 +142,11 @@ export async function discover(boards: DueBoard[], rules: Rules, store: Store, w
           miss(job, 'reason' in verdict ? verdict : { reason: 'place', why: verdict.why });
           continue;
         }
-        const { reach, why, warnings, ping } = verdict;
+        const { reach, why, isRemote, warnings, ping } = verdict;
         // The same job in several cities is one, with the city that's best for me.
         const key = job.title.trim().toLowerCase();
         const other = found.get(key);
-        if (!other || RANK[reach] < RANK[other.reach]) found.set(key, { title: job.title, url: job.url, place: job.place, posted: job.posted, edited: job.edited, pay: job.pay, text, reach, why, warnings, alert: ping && !board.isNew });
+        if (!other || RANK[reach] < RANK[other.reach]) found.set(key, { title: job.title, url: job.url, place: job.place, posted: job.posted, edited: job.edited, pay: job.pay, text, reach, why, isRemote, warnings, alert: ping && !board.isNew });
       }
       const lastEdit = Math.max(...[...listed.map(({ edited }) => edited), datedAt].flatMap((moment) => (moment ? Date.parse(moment) : [])));
       // With some left to look at, the next round has to get the whole list again.

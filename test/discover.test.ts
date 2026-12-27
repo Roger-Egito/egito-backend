@@ -41,6 +41,15 @@ describe('the first filter', () => {
     ['a legal line about equal opportunities', { text: 'We are an equal opportunity employer and support work authorization to work in any state.' }, 'ask'],
   ])('%s', (_, over, reach) => expect(look(over).reach ?? look(over).reason).toBe(reach === 'ask' && !look(over).reach ? 'place' : reach));
 
+  test.each([
+    ['at home in an office', { place: 'Coral City' }, false],
+    ['at home, by its source', { place: 'Coral City', remote: true }, true],
+    ['at home, by its text', { place: 'Coral City', text: 'This role is fully remote.' }, true],
+    ['at home and hybrid', { place: 'Coral City', text: 'This is a hybrid role.\nRemote role for some teams.' }, false],
+    ['somewhere else', { place: 'Remote', text: 'Work from anywhere.' }, true],
+    ['somewhere else, with help to move', { text: 'We offer relocation support.' }, false],
+  ])('says whether it is remote: %s', (_, over, isRemote) => expect(look(over)).toMatchObject({ isRemote }));
+
   test('says which line made it decide', () => {
     expect(look({ text: 'We make games.\n- We are unable to provide visa sponsorship.\nApply now.' }).why).toBe('We are unable to provide visa sponsorship.');
   });
@@ -52,10 +61,10 @@ describe('the first filter', () => {
     expect(look({ title: 'Driver', place: 'Coral City' }, 'ai')).toEqual({ reason: 'title', why: 'None of the words to look for are in the title' });
   });
   test('warns about a senior job without holding it back, up to a point', () => {
-    expect(look({ title: 'Senior Game Designer', place: 'Coral City', text: 'You have 3-5 years of experience.' })).toMatchObject({ ping: true, warnings: ['The title is for someone more senior', 'Asks for 3 years of experience'] });
+    expect(look({ title: 'Senior Game Designer', place: 'Coral City', text: 'You have 3-5 years of experience.' })).toMatchObject({ ping: true, warnings: [{ text: 'The title is for someone more senior', level: 'medium' }, { text: 'Asks for 3 years of experience', level: 'medium' }] });
     expect(look({ title: 'Design Director', place: 'Coral City' }).ping).toBe(false);
     expect(look({ place: 'Coral City', text: 'You have 8+ years of experience.' }).ping).toBe(false);
-    expect(look({ place: 'Coral City', text: 'You are fluent in German.' })).toMatchObject({ ping: false, warnings: ['Asks for German'] });
+    expect(look({ place: 'Coral City', text: 'You are fluent in German.' })).toMatchObject({ ping: false, warnings: [{ text: 'Asks for German', level: 'high' }] });
     expect(look({ place: 'Coral City', text: 'Fluent German is a plus.' })).toMatchObject({ ping: true, warnings: [] });
   });
   test('reads the years asked, not the years a studio has', () => {
@@ -183,7 +192,7 @@ describe('the database', () => {
   const claim = async () => (await runAsService<{ got: { boards: DueBoard[]; rules: Rules } }>(db, 'select public.discover_claim($1) as got', [key]))[0]!.got;
   const save = async (board: string, jobs: object[], is_new = false) =>
     (await runAsService<{ added: number }>(db, 'select public.discover_save($1, $2, $3, $4, $5, $6, $7) as added', [key, board, '"1"', ['1'], is_new, JSON.stringify(jobs), '[]']))[0]!.added;
-  const found = (over = {}) => ({ title: 'Tester', url: 'https://jobs.test/1', place: 'Coral City', text: 'We make games.', pay: '', posted: '2026-12-24T00:00:00Z', reach: 'open', why: "It's in Coral City", warnings: ['Asks for 3 years of experience'], alert: true, ...over });
+  const found = (over = {}) => ({ title: 'Tester', url: 'https://jobs.test/1', place: 'Coral City', text: 'We make games.', pay: '', posted: '2026-12-24T00:00:00Z', reach: 'open', why: "It's in Coral City", warnings: [{ text: 'Asks for 3 years of experience', level: 'medium' }], alert: true, ...over });
 
   beforeAll(async () => {
     db = await freshDb();
@@ -236,10 +245,46 @@ describe('the database', () => {
     expect(await save(board!.id, [found()])).toBe(0);
     const { rows } = await db.query('select lane, source, company, title, reach, reach_why, blockers, status, status_note, alert_at is not null as alerts from public.jobs order by url');
     expect(rows).toEqual([
-      { lane: 'board', source: 'greenhouse', company: 'Tidepool', title: 'Tester', reach: 'open', reach_why: "It's in Coral City", blockers: ['Asks for 3 years of experience'], status: 'new', status_note: '', alerts: true },
-      { lane: 'board', source: 'greenhouse', company: 'Tidepool', title: 'Programmer', reach: 'ask', reach_why: '', blockers: ['Asks for 3 years of experience'], status: 'new', status_note: '', alerts: false },
+      { lane: 'board', source: 'greenhouse', company: 'Tidepool', title: 'Tester', reach: 'open', reach_why: "It's in Coral City", blockers: [{ text: 'Asks for 3 years of experience', level: 'medium' }], status: 'new', status_note: '', alerts: true },
+      { lane: 'board', source: 'greenhouse', company: 'Tidepool', title: 'Programmer', reach: 'ask', reach_why: '', blockers: [{ text: 'Asks for 3 years of experience', level: 'medium' }], status: 'new', status_note: '', alerts: false },
     ]);
     expect(await one('select is_new, etag, seen from public.job_boards where id = $1', [board!.id])).toEqual({ is_new: false, etag: '"1"', seen: ['1'] });
+  });
+  test.each([
+    ['Senior Gameplay Programmer', 'Developer'],
+    ['Narrative Tools Engineer', 'Developer'],
+    ['Technical Lead', 'Developer'],
+    ['Narrative Designer', 'Writer'],
+    ['Localization Specialist', 'Writer'],
+    ['UX Copywriter', 'Writer'],
+    ['Technical Game Designer', 'Designer'],
+    ['Level Design Expert / Lead', 'Designer'],
+    ['QA Engineer', 'General'],
+    ['Business Developer', 'General'],
+    ['Community Manager', 'General'],
+  ])('lists "%s" under %s', async (title, category) => {
+    const [board] = (await claim()).boards;
+    await save(board!.id, [found({ title })]);
+    expect(await one('select category from public.job_facts')).toEqual({ category });
+  });
+  test('leaves a job without a category when the one it would get is gone', async () => {
+    const [board] = (await claim()).boards;
+    await db.exec(`update public.cv_categories set name = 'Coder' where site_role = 'developer'; delete from public.cv_categories where site_role = 'writer'`);
+    await save(board!.id, [found({ title: 'Programmer' }), found({ title: 'Writer', url: 'https://jobs.test/2' })]);
+    expect((await db.query('select title, category from public.job_facts order by title')).rows).toEqual([{ title: 'Programmer', category: 'Coder' }, { title: 'Writer', category: null }]);
+  });
+  test('knows a job is remote once any source says so', async () => {
+    const [board] = (await claim()).boards;
+    const remote = async () => (await one<{ is_remote: boolean | null }>('select is_remote from public.job_facts')).is_remote;
+    const next = (n: number, over = {}) => save(board!.id, [found({ url: `https://jobs.test/${n}`, ...over })]);
+    await next(1);
+    expect(await remote()).toBeNull();
+    await next(2, { isRemote: false });
+    expect(await remote()).toBe(false);
+    await next(3, { isRemote: true });
+    await next(4, { isRemote: false });
+    await next(5);
+    expect(await remote()).toBe(true);
   });
   test('keeps the first day a job was posted and its last edit, whoever says so', async () => {
     const [board] = (await claim()).boards;
@@ -310,3 +355,71 @@ describe('the database', () => {
     await expect(runAs(db, OWNER, `update public.job_search set function_url = 'https://elsewhere.test'`)).rejects.toThrow('permission denied');
   });
 });
+
+test('says which of the jobs from before are remote, and leaves the unclear ones alone', async () => {
+  const JOBS: [title: string, place: string, reach: string | null, why: string, text: string, isRemote: boolean | null][] = [
+    ['Says so in its place', 'Remote - Norway', 'open', "It's in Remote - Norway", '', true],
+    ['Remote and listed elsewhere', 'Oslo', 'ask', 'Remote, but listed in Oslo', 'A post.', true],
+    ['On-site and silent', 'Oslo', 'ask', "On-site in Oslo, and it doesn't say anything about a visa or moving", 'Ask about remote days.', false],
+    ['Hires from my country', 'Oslo', 'open', 'We hire candidates from Atlantis.', 'We hire candidates from Atlantis.', true],
+    ['Helps with moving', 'Oslo', 'helps', 'We offer relocation support.', 'We offer relocation support.', false],
+    ['At home in an office', 'Coral City', 'open', "It's in Coral City", 'We make games.', false],
+    ['At home and hybrid', 'Coral City', 'open', "It's in Coral City", 'A hybrid role, with remote days.', false],
+    ['At home and remote', 'Coral City', 'open', "It's in Coral City", 'This is a fully remote role.', true],
+    ['At home and unclear', 'Coral City', 'open', "It's in Coral City", 'Talk to our remote teams.', null],
+    ['Without a post', 'Coral City', null, '', '', null],
+  ];
+  const old = await freshDb({
+    of: '20261230700000_job_remote.sql',
+    run: async (before) => {
+      for (const [title, place, reach, why, text] of JOBS) await before.query(`insert into public.jobs (lane, source, company, title, location, reach, reach_why, description) values ('board', 'lever', 'Tidepool', $1, $2, $3, $4, $5)`, [title, place, reach, why, text]);
+    },
+  });
+  try {
+    const { rows } = await old.query<{ title: string; is_remote: boolean | null }>('select title, is_remote from public.jobs');
+    expect(Object.fromEntries(rows.map(({ title, is_remote }) => [title, is_remote]))).toEqual(Object.fromEntries(JOBS.map(([title, , , , , isRemote]) => [title, isRemote])));
+  } finally {
+    await old.close();
+  }
+}, 60_000);
+
+test('gives the jobs that were there a category, and leaves the ones that had one', async () => {
+  const old = await freshDb({
+    of: '20261230800000_job_categories.sql',
+    run: async (before) => {
+      await before.query(`insert into public.jobs (lane, source, company, title, category_id) values
+        ('board', 'lever', 'Tidepool', 'Gameplay Programmer', null),
+        ('board', 'lever', 'Tidepool', 'Tools Programmer', (select id from public.cv_categories where name = 'Writer'))`);
+    },
+  });
+  try {
+    expect((await old.query('select title, category from public.job_facts order by title')).rows).toEqual([{ title: 'Gameplay Programmer', category: 'Developer' }, { title: 'Tools Programmer', category: 'Writer' }]);
+  } finally {
+    await old.close();
+  }
+}, 60_000);
+
+test('gives the obstacles that were only a text a level', async () => {
+  const LEVELS = {
+    'Asks for 9 years of experience': 'high', 'asks for 3 years, has 2': 'medium', 'Asks for German': 'high', 'German is a plus': 'low', 'No visa sponsorship': 'high', 'On-site in Oslo': 'high',
+    'The title is for someone more senior': 'medium', 'Wants Unreal': 'medium', "Only LinkedIn's title and place were checked, not the post": 'low',
+  };
+  const after = Object.entries(LEVELS).map(([text, level]) => ({ text, level }));
+  const old = await freshDb({
+    of: '20261230900000_job_obstacles.sql',
+    run: async (before) => {
+      await before.query(`insert into public.jobs (lane, source, company, title, blockers) values ('board', 'lever', 'Tidepool', 'Tester', $1), ('board', 'lever', 'Tidepool', 'Writer', '{}')`, [Object.keys(LEVELS)]);
+      const author = '00000000-0000-4000-8000-0000000000a1';
+      await before.query('insert into auth.users (id) values ($1)', [author]);
+      await before.query(`insert into public.job_proposals (what, job_id, author, seen, data) select 'fit', id, '${author}', 'new', jsonb_build_object('fit', 3, 'blockers', $1::jsonb) from public.jobs where title = 'Tester'`, [JSON.stringify(Object.keys(LEVELS))]);
+    },
+  });
+  try {
+    expect((await old.query('select title, blockers from public.job_facts order by title')).rows).toEqual([{ title: 'Tester', blockers: after }, { title: 'Writer', blockers: [] }]);
+    expect((await old.query(`select data -> 'blockers' as blockers from public.job_proposals`)).rows).toEqual([{ blockers: after }]);
+    await expect(old.query(`update public.jobs set blockers = '[{"text": "x", "level": "huge"}]'`)).rejects.toThrow(/jobs_blockers_check/);
+    await expect(old.query(`update public.jobs set blockers = '["x"]'`)).rejects.toThrow(/jobs_blockers_check/);
+  } finally {
+    await old.close();
+  }
+}, 60_000);

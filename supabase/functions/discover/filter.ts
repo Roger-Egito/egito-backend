@@ -32,12 +32,19 @@ export interface Rules {
 
 /** Whether it can be done from home: it can, it helps with the move, or it doesn't say. */
 export type Reach = 'open' | 'helps' | 'ask';
+/** How serious something in the way is: bad for me, hard but it could work out, or only good to know. */
+export type Level = 'high' | 'medium' | 'low';
+export interface Obstacle {
+  text: string;
+  level: Level;
+}
 export interface Verdict {
   reach: Reach;
   /** What in the post says so. */
   why: string;
+  isRemote: boolean;
   isCore: boolean;
-  warnings: string[];
+  warnings: Obstacle[];
   /** Whether to tell me right away. */
   ping: boolean;
 }
@@ -104,15 +111,22 @@ export function titleMiss(title: string, field: Field): Miss | null {
   return field.titles.length && !anyOf(field.titles).test(words) ? { reason: 'title', why: 'None of the words to look for are in the title' } : null;
 }
 
-function reachOf(job: Listed, rules: Rules): { reach: Reach | 'closed'; why: string } {
+/** The lines of its post that say something about this job. */
+const linesOf = (job: Listed) => sentences(job.text ?? '').map((line) => ({ line: line.replace(/^- /, '').trim(), low: fold(line).replace(PORTUGUESE, '') })).filter(({ low }) => low && !BOILERPLATE.test(low));
+/** Whether it's remote, by its source or by what it says. */
+function isRemoteJob(job: Listed): boolean {
+  const lines = linesOf(job).map(({ low }) => low);
+  return Boolean(job.remote) || REMOTE.test(fold(job.place)) || REMOTE.test(fold(job.title)) || (!lines.some((low) => NOT_REMOTE.test(low)) && lines.some((low) => ALL_REMOTE.test(low)));
+}
+
+function reachOf(job: Listed, isRemote: boolean, rules: Rules): { reach: Reach | 'closed'; why: string } {
   const home = anyOf(rules.home);
   const place = fold(job.place);
   const title = fold(job.title).replace(PORTUGUESE, '');
-  const lines = sentences(job.text ?? '').map((line) => ({ line: line.replace(/^- /, '').trim(), low: fold(line).replace(PORTUGUESE, '') })).filter(({ low }) => low && !BOILERPLATE.test(low));
+  const lines = linesOf(job);
   const says = (test: (low: string) => boolean) => lines.find(({ low }) => test(low))?.line;
 
   if (home.test(place)) return { reach: 'open', why: `It's in ${job.place}` };
-  const isRemote = job.remote || REMOTE.test(place) || REMOTE.test(title) || (!says((low) => NOT_REMOTE.test(low)) && says((low) => ALL_REMOTE.test(low)) !== undefined);
   // A title can also name the region a product is for, so it only says where when the place doesn't.
   if (home.test(title) && (isRemote || !place)) return { reach: 'open', why: 'The title says so' };
   const named = isRemote && says((low) => home.test(low) && /\b(remote\w*|based|locat\w*|resid\w*|live|living|candidates?|applicants?|hir(e|ing)|eligible|countries|time ?zones?)\b/.test(low) && !NO.test(low) && !ABOUT_THEM.test(low) && !/^(job )?location:/.test(low));
@@ -138,7 +152,8 @@ export function judge(job: Listed, kind: string, rules: Rules): Verdict | Miss {
   if (miss) return miss;
   const title = fold(job.title);
   const isCore = anyOf(rules.core).test(title);
-  const { reach, why } = reachOf(job, rules);
+  const isRemote = isRemoteJob(job);
+  const { reach, why } = reachOf(job, isRemote, rules);
   // The rest are worth a look only if I can take them.
   if (reach === 'closed') return { reason: 'closed', why };
   if (reach === 'ask' && !(isCore && field.unsure)) return { reason: 'place', why };
@@ -147,10 +162,10 @@ export function judge(job: Listed, kind: string, rules: Rules): Verdict | Miss {
   const years = yearsAsked(job.text ?? '');
   const language = sentences(job.text ?? '').map(fold).filter((line) => !NICE.test(line)).map((line) => LANGUAGE.exec(line)).find(Boolean);
   const spoken = language?.[1] ?? language?.[2];
-  const warnings = [
-    ...(isHigh || anyOf(rules.senior).test(title) ? ['The title is for someone more senior'] : []),
-    ...(years > 2 ? [`Asks for ${years} years of experience`] : []),
-    ...(spoken ? [`Asks for ${spoken[0]!.toUpperCase()}${spoken.slice(1)}`] : []),
+  const warnings: Obstacle[] = [
+    ...(isHigh || anyOf(rules.senior).test(title) ? [{ text: 'The title is for someone more senior', level: isHigh ? 'high' as const : 'medium' as const }] : []),
+    ...(years > 2 ? [{ text: `Asks for ${years} years of experience`, level: years > rules.years ? 'high' as const : 'medium' as const }] : []),
+    ...(spoken ? [{ text: `Asks for ${spoken[0]!.toUpperCase()}${spoken.slice(1)}`, level: 'high' as const }] : []),
   ];
-  return { reach, why, isCore, warnings, ping: (reach === 'open' || reach === 'helps') && !isHigh && years <= rules.years && !spoken };
+  return { reach, why, isRemote, isCore, warnings, ping: (reach === 'open' || reach === 'helps') && !isHigh && years <= rules.years && !spoken };
 }
