@@ -22,7 +22,7 @@ export interface Obstacle {
   level: (typeof LEVEL)[number];
 }
 
-/** A job on the list of the ones waiting. */
+/** A job that this person asked for, and that isn't done. */
 export interface WaitingJob {
   id: string;
   company: string;
@@ -31,8 +31,6 @@ export interface WaitingJob {
   reach: Reach | null;
   posted_at: string | null;
   found_at: string;
-  /** This person asked for it, and it isn't done. */
-  is_asked: boolean;
   is_started: boolean;
   /** Another chat is at it. */
   is_taken: boolean;
@@ -193,7 +191,7 @@ export function jobText(request: string, open: OpenJob): string {
     `This is about the application for ${job.title} at ${job.company}. The id of the request is ${request}, which every tool here takes.`,
     ...standing(open, ''),
     'If you haven\'t yet in this conversation, call `start` with the task "job search" now, then `read_files` for each project you write about. Facts only come from there and from the main CVs. The rules for drafting are there too.',
-    `How to go about it, skipping what's done:
+    `How to go about it, skipping what's done already and what the person didn't ask for:
 1. Read the post and say how well it fits with \`save_fit\`: whether it can really be done from Brazil, whether it's my kind of work, and what could knock the application out. If it can't be done at all, stop there and finish with "blocked".
 2. The CV: copy the closest main one with \`duplicate_item\`, then change the copy piece by piece with \`save_edit\`. Pick, reorder and reword what's there. Never add a fact.
 3. The cover letter, with \`create_item\` and a layout for letters, or with text_only true when it goes in an email or a form's box.
@@ -282,15 +280,15 @@ export function addJobTools(server: McpServer, store: Requests & Jobs) {
   server.registerTool(
     'list_jobs',
     {
-      title: 'List the jobs waiting for drafts',
-      description: 'The jobs in the admin panel that wait for their first drafts, or for something this person asked about them. Use it to draft job applications.',
+      title: 'List the jobs to draft',
+      description: "The jobs that this person picked in the admin panel for you to draft, and the ones they answered you about. Use it to draft job applications.",
       inputSchema: z.object({}),
       annotations: READS,
     },
     async () => {
       const jobs = await store.jobs();
-      if (!jobs.length) return reply('No job is waiting for you.');
-      return reply(`The jobs waiting, what was asked for first, then the ones that fit best and the newest. Open one with open_job, and finish it before the next:\n${jobs.map(({ id, title, company, location, reach, posted_at, is_asked, is_started, is_taken, fit }) => [`- ${title} at ${company} (id ${id})`, ...(fit ? [`fits ${fit} of 5`] : []), ...(location ? [location] : []), ...(reach ? [REACHES[reach]] : []), ...(posted_at ? [`posted ${posted_at.slice(0, 10)}`] : []), is_started ? 'started and not finished' : is_asked ? 'asked for in the panel' : 'no drafts yet', ...(is_taken ? ['another chat is at it, so leave it'] : [])].join(', ')).join('\n')}`);
+      if (!jobs.length) return reply("No job is waiting for you. The person picks the jobs to draft on the panel's Jobs page, and only those get drafts. If they named jobs in this conversation, find_jobs has their ids and open_job starts one. Don't pick any yourself.");
+      return reply(`${jobs.length === 1 ? 'The job' : `The ${jobs.length} jobs`} to draft, the best fit first. Open one with open_job and end it with finish_request before the next, until all are done. Don't ask in between: one that you can't do, or that needs an answer, ends with "blocked" or "question", and you go on with the others.\n${jobs.map(({ id, title, company, location, reach, posted_at, is_started, is_taken, fit }) => [`- ${title} at ${company} (id ${id})`, ...(fit ? [`fits ${fit} of 5`] : []), ...(location ? [location] : []), ...(reach ? [REACHES[reach]] : []), ...(posted_at ? [`posted ${posted_at.slice(0, 10)}`] : []), ...(is_started ? ['started and not finished'] : []), ...(is_taken ? ['another chat is at it, so leave it'] : [])].join(', ')).join('\n')}`);
     },
   );
 
@@ -390,7 +388,7 @@ export function addJobTools(server: McpServer, store: Requests & Jobs) {
       title: 'Open a job to draft its application',
       description: 'Opens a job from list_jobs: its post, how to draft it, and what its CV, letter and answers say now. It keeps the job for this chat, so no other one drafts it at the same time. Gives the request that the other tools take.',
       inputSchema: z.object({
-        job: z.uuid().describe('The id list_jobs gives'),
+        job: z.uuid().describe('The id list_jobs gives, or find_jobs for one the person named in this conversation'),
         instructions: z.string().max(4000).optional().describe("What the person asked for in this chat, in their words, when a job that's drafted should change. Leave it out for a job on the list"),
       }),
       annotations: WRITES,

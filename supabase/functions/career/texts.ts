@@ -137,7 +137,7 @@ export const NEXT: Record<Task, string> = {
 2. ${CHANGE} These are the kind "site": \`list_items\` says which there are, and \`read_item\` how each is edited. A new picture or clip is the kind "media".
 
 It reaches the site only once a person publishes it. For a game's page, call \`start\` again with the task "post", since that one has rules of its own.`,
-  'job search': `- To draft an application: \`list_jobs\`, then \`open_job\`, which says how to go on.
+  'job search': `- To draft applications: \`list_jobs\` has the ones the person picked, then \`open_job\`, which says how to go on. Only draft those, or one the person names here.
 - To rate the new jobs, many at once: \`unrated_jobs\`, then \`rate_jobs\`. The stars wait for a person's approval.
 - To add a job, or to say that one was sent, answered or is over: \`add_job\` and \`change_job_status\`. Both wait for a person's approval.
 - To change a CV or a letter for no job in the panel: \`start_request\`.

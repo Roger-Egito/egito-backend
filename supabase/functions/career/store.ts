@@ -168,7 +168,7 @@ export function databaseStore(asUser: SupabaseClient, admin: SupabaseClient, dra
       await changed(request, await asUser.rpc('claude_answer', { request, comment, body }));
     },
     async finish(request, summary, outcome) {
-      return rows<{ done: Done[]; proposed: Proposed[] }>(await asUser.rpc('claude_finish', { request, summary, outcome }));
+      return rows<{ done: Done[]; proposed: Proposed[]; is_for_job: boolean }>(await asUser.rpc('claude_finish', { request, summary, outcome }));
     },
     async sources(request) {
       return rows<string[]>(await asUser.rpc('claude_sources', { request }));

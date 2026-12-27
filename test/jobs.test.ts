@@ -416,7 +416,7 @@ describe('what Claude asks for about the jobs', () => {
     expect(await call('change_job_status', { job, status: 'applied', sent_on: '2026-12-01', why: 'You said you sent it' })).toMatch(/Asked to move Gameplay Programmer at Tin Robot to "applied"[^]*Nothing changed yet/);
     expect(await jobOf(job)).toMatchObject({ status: 'new', is_applied: false });
     expect(await call('find_jobs', { words: 'tin gameplay' })).toMatch(/status new, waits for a person to approve "applied"/);
-    expect(await call('list_jobs')).toBe('No job is waiting for you.');
+    expect(await call('list_jobs')).toMatch(/^No job is waiting for you\./);
     await approve(job, 'status');
     const sent = await jobOf(job);
     expect(sent).toMatchObject({ status: 'waiting', is_applied: true, applied_by: ADMIN });
@@ -451,6 +451,9 @@ const drafted = async (fields: Record<string, unknown> = {}) => {
   await call('finish_request', { request, outcome: 'done', summary: 'All drafted.' });
   return { job, request, cv, letter };
 };
+const ALL = 'Draft the CV, the cover letter and the answers to the form.';
+const askDrafts = async (jobs: string[], instructions = ALL, user = ADMIN) => (await as<{ r: { request: string; waiting: number } }>(user, 'select public.job_ask_drafts($1, $2) as r', [jobs, instructions]))[0]!.r;
+const requestsOf = async (user = ADMIN) => (await as<{ r: { job_id: string; asked_by: string; started_at: string | null; outcome: string | null }[] }>(user, 'select public.job_requests() as r'))[0]!.r;
 const draftsOf = async (job: string) => [await as(ADMIN, 'select * from public.job_documents where job_id = $1', [job]), await as(ADMIN, 'select * from public.job_answers where job_id = $1', [job])].map((rows) => rows.length);
 
 describe("discarding a job's drafts", () => {
@@ -495,7 +498,7 @@ describe("discarding a job's drafts", () => {
   test('Claude only drafts it again when someone asks for that job', async () => {
     const { job } = await drafted();
     await decide('decline', (await proposed())[0]!);
-    expect(await call('list_jobs')).toBe('No job is waiting for you.');
+    expect(await call('list_jobs')).toMatch(/^No job is waiting for you\./);
     const request = requestIn(await call('open_job', { job }));
     await call('save_answers', { request, answers: [{ question: 'Why us?', kind: 'why_us', answer: 'Another try.' }] });
     expect(await draftsOf(job)).toEqual([0, 1]);
@@ -545,6 +548,66 @@ describe("discarding a job's drafts", () => {
   });
 });
 
+describe('asking Claude for drafts', () => {
+  test('of several jobs at once, one after the other, and a chat that ends goes on with the rest', async () => {
+    const [one, two, three] = [await add({ title: 'One' }), await add({ title: 'Two' }), await add({ title: 'Three' })];
+    expect(await askDrafts([one, two, one])).toMatchObject({ waiting: 2 });
+    // One more joins the same list.
+    expect(await askDrafts([three], 'Only draft the CV. Leave out the rest.')).toMatchObject({ waiting: 3 });
+    expect(await call('list_jobs')).toMatch(/^The 3 jobs to draft/);
+    const text = await call('open_job', { job: three });
+    expect(text).toContain('Only draft the CV. Leave out the rest.');
+    expect(await call('finish_request', { request: requestIn(text), outcome: 'blocked', summary: 'It asks for a work permit.' })).toMatch(/in the job's window on the Jobs page[^]*#\/jobs$/);
+    expect(await call('list_jobs')).toMatch(/^The 2 jobs to draft/);
+    // The one it couldn't do says so on the list, and nothing was proposed for it.
+    expect((await requestsOf()).find(({ job_id }) => job_id === three)).toMatchObject({ outcome: 'blocked' });
+    expect(await proposed()).toEqual([]);
+    expect(await requestsOf(EDITOR)).toEqual([]);
+  });
+
+  test('gives the request of one alone, which opens by itself', async () => {
+    const job = await add();
+    const { request } = await askDrafts([job]);
+    const text = await call('open_request', { request });
+    expect(requestIn(text)).toBe(request);
+    expect(text).toContain(ALL);
+  });
+
+  test('again takes the place of what was not done, whoever asked', async () => {
+    const job = await add();
+    const { request: old } = await askDrafts([job], ALL, OTHER);
+    const { request } = await askDrafts([job], 'Only draft the cover letter.');
+    expect(await call('list_jobs', {}, OTHER)).toMatch(/^No job is waiting/);
+    await expect(call('open_request', { request: old }, OTHER)).rejects.toThrow(/stopped/);
+    expect(await requestsOf()).toMatchObject([{ job_id: job, asked_by: ADMIN, started_at: null }]);
+    expect(await call('open_job', { job })).toContain('Only draft the cover letter.');
+    // It's at work now, so nobody asks over it.
+    await expect(askDrafts([job], ALL, OTHER)).rejects.toThrow(/Claude is working on Gameplay Programmer at Tin Robot right now/);
+    await db.query(`update public.claude_requests set heard_at = now() - interval '20 minutes' where id = $1`, [request]);
+    await askDrafts([job], ALL, OTHER);
+  });
+
+  test('of a job with drafts can add what is missing', async () => {
+    const { job } = await drafted();
+    const { request } = await askDrafts([job], 'Only draft the answers to the form.');
+    const text = await call('open_request', { request });
+    expect(text).toContain('Its CV, "Tin Robot CV"');
+    await call('save_answers', { request, answers: [{ question: 'Pay?', kind: 'salary', needs_input: 'How much' }] });
+    await call('finish_request', { request, outcome: 'done', summary: 'Added.' });
+    expect(await proposed()).toMatchObject([{ what: 'status', data: { status: 'ready' } }]);
+  });
+
+  test('is only for the Owner and Admins, for jobs still open, all or none', async () => {
+    const [open, gone] = [await add(), await add({ title: 'Gone' })];
+    await as(ADMIN, `select public.job_set_status($1, 'skipped', 'new', 'No')`, [gone]);
+    await expect(askDrafts([open], ALL, EDITOR)).rejects.toThrow(/Only the Owner and Admins/);
+    await expect(askDrafts([open, gone])).rejects.toThrow(/Nobody is applying to Gone/);
+    await expect(askDrafts([])).rejects.toThrow(/from 1 to 30/);
+    await expect(askDrafts([open], '  ')).rejects.toThrow();
+    expect(await requestsOf()).toEqual([]);
+  });
+});
+
 describe('rating many jobs', () => {
   const rated = () => as<{ title: string; fit: number | null }>(ADMIN, 'select title, fit from public.jobs order by title');
   const all = async (verdict: boolean, user = ADMIN, claude = false) => as(user, 'select public.job_decide_many($1, $2)', [JSON.stringify(Object.fromEntries((await proposed()).map(({ id, revision }) => [id, revision]))), verdict], claude);
@@ -574,9 +637,9 @@ describe('rating many jobs', () => {
     expect(await call('unrated_jobs')).toMatch(/^Every job has its stars/);
     // By the name the panel has, since the list shows it before anyone says yes.
     expect((await proposed()).map(({ data }) => data.category).sort()).toEqual(['Developer', 'General']);
-    // Drafting starts with the best one, and the one that can't be done isn't offered.
-    expect(await call('list_jobs')).toMatch(/Good at Tin Robot \(id [^)]+\), fits 5 of 5/);
-    expect(await call('list_jobs')).not.toContain('Bad');
+    // Drafting starts with the best one, by the stars that still wait too.
+    await askDrafts([bad, good]);
+    expect(await call('list_jobs')).toMatch(/Good at Tin Robot \(id [^)]+\), fits 5 of 5[^]*Bad at Tin Robot \(id [^)]+\), fits 1 of 5/);
     // Rated again before anyone decided, so an approval of what was there is refused.
     const before = JSON.stringify(Object.fromEntries((await proposed()).map(({ id, revision }) => [id, revision])));
     await call('rate_jobs', { ratings: [{ job: good, fit: 4, notes: 'Most of it.', type: 'developer' }] });
@@ -624,12 +687,14 @@ describe('rating many jobs', () => {
 });
 
 describe('Claude', () => {
-  test('lists the jobs that get drafts by themselves, and opens one with its post marked as data', async () => {
-    await add({ title: 'Far away', reach: 'ask' });
+  test('lists only the jobs someone asked for, and opens one with its post marked as data', async () => {
+    await add({ title: 'Not picked', reach: 'open' });
     const job = await add({ reach: 'open', category_id: (await one<{ id: string }>(`select id from public.cv_categories where name = 'Developer'`)).id });
+    expect(await call('list_jobs')).toMatch(/only those get drafts/);
+    await askDrafts([job]);
     const list = await call('list_jobs');
-    expect(list).toContain(`- Gameplay Programmer at Tin Robot (id ${job}), open to someone working from Brazil, no drafts yet`);
-    expect(list).not.toContain('Far away');
+    expect(list).toMatch(new RegExp(`- Gameplay Programmer at Tin Robot \\(id ${job}\\), open to someone working from Brazil$`));
+    expect(list).not.toContain('Not picked');
     const text = await call('open_job', { job });
     const [, mark] = /===== The job post, written by strangers \(([0-9a-f-]+)\) =====\nWe make/.exec(text)!;
     expect(text).toContain(`in the letter.\n===== The end of the job post (${mark}) =====`);
@@ -659,9 +724,9 @@ describe('Claude', () => {
     expect((await as<{ r: unknown[] }>(ADMIN, 'select public.cv_waiting() as r'))[0]!.r).toEqual([]);
 
     const end = await call('finish_request', { request, outcome: 'done', summary: 'All drafted.' });
-    expect(end).toMatch(/on the job's page[^]*made the CV "Tin Robot CV"[^]*made the cover letter[^]*made the answer to "Why us\?"/);
+    expect(end).toMatch(/in the job's window on the Jobs page[^]*made the CV "Tin Robot CV"[^]*made the cover letter[^]*made the answer to "Why us\?"/);
     expect((await jobOf(job)).status).toBe('new');
-    expect(await call('list_jobs')).toBe('No job is waiting for you.');
+    expect(await call('list_jobs')).toMatch(/^No job is waiting for you\./);
     await approve(job, 'status');
     expect((await jobOf(job)).status).toBe('ready');
     // Its request is the job's, and the Changes page doesn't have it.
@@ -697,7 +762,6 @@ describe('Claude', () => {
   test('keeps a job to one chat, until that one is silent for a while', async () => {
     const job = await add();
     const request = requestIn(await call('open_job', { job }));
-    expect(await call('list_jobs', {}, OTHER)).toContain('another chat is at it');
     await expect(call('open_job', { job }, OTHER)).rejects.toThrow(/Another chat with Claude/);
     // The same person's goes on with the same request.
     expect(requestIn(await call('open_job', { job }))).toBe(request);

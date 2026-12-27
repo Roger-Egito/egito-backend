@@ -232,7 +232,7 @@ export interface Requests {
   /** How the CVs that a save changed came out. */
   drawn(request: string, id: string): Promise<Drawn>;
   answer(request: string, comment: string, body: string): Promise<void>;
-  finish(request: string, summary: string, outcome: Outcome): Promise<{ done: Done[]; proposed: Proposed[] }>;
+  finish(request: string, summary: string, outcome: Outcome): Promise<{ done: Done[]; proposed: Proposed[]; is_for_job: boolean }>;
   wordLists(): Promise<WordLists>;
   /** The texts that a claim about my work can come from. */
   sources(request: string): Promise<string[]>;
@@ -256,19 +256,19 @@ function shown(request: OpenRequest & { kind: Kind | null }): string {
 }
 
 /** What to tell the person at the end, from what was really done and not from what Claude says it did. */
-function closing(request: string, { done: all, proposed }: { done: Done[]; proposed: Proposed[] }, outcome: Outcome): string {
+function closing(request: string, { done: all, proposed, is_for_job }: { done: Done[]; proposed: Proposed[]; is_for_job: boolean }, outcome: Outcome): string {
   const done = all.filter((action) => action.reverted_at === null);
-  const isForJob = done.length > 0 && done.every(({ kind, for_job }) => for_job || kind === 'answer');
+  const isForJob = is_for_job || (done.length > 0 && done.every(({ kind, for_job }) => for_job || kind === 'answer'));
   const said = outcome === 'question' ? 'Your question' : 'Your answer';
   const items = [...new Map(done.filter(({ action }) => action !== 'delete').map((action) => [action.item, action])).values()];
   return [
-    `Finished. ${said} is in the panel, ${isForJob ? "on the job's page" : 'over the text and on the Changes page'}, until the person closes it.${outcome === 'blocked' || outcome === 'question' ? ' They can answer there, and that comes to you when they open the request again.' : ''}`,
+    `Finished. ${said} is in the panel, ${isForJob ? "in the job's window on the Jobs page" : 'over the text and on the Changes page'}, until the person closes it.${outcome === 'blocked' || outcome === 'question' ? ' They can answer there, and that comes to you when they open the request again.' : ''}`,
     ...(proposed.length ? [proposedText(proposed)] : []),
     done.length
       ? `This is all that was saved for this request:\n${listed(done)}\nTell the person, in a few words of your own, what changed, that it's ${where(isForJob)} and waits there for them to review it. Don't say you did anything that isn't in that list. ${NOT_YET}`
       : `Nothing was saved for this request${proposed.length ? ' besides that' : ', so nothing changed and nothing waits for a review'}. Tell the person exactly that${proposed.length ? '' : ', and why'}, in a few words of your own. Don't say or suggest that you changed anything.`,
     `Give them ${done.length ? 'these links' : 'this link'}:`,
-    done.length ? `- Only what you changed, with buttons to revert it: ${PANEL}#/claude/${request}` : `- Your answer: ${PANEL}#/changes`,
+    done.length ? `- Only what you changed, with buttons to revert it: ${PANEL}#/claude/${request}` : `- Your answer: ${PANEL}#/${is_for_job ? 'jobs' : 'changes'}`,
     ...items.flatMap(({ kind, item, name }) => (kind === 'answer' ? [] : [`- ${kind === 'site' ? settingOf(item).label : name}: ${editorOf(kind, item)}`])),
   ].join('\n');
 }

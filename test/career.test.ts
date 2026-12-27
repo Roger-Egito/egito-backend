@@ -109,7 +109,7 @@ describe('reading', () => {
   test('start says what can be changed and how to go on, by task', async () => {
     const next = async (task: string) => (await call(ADMIN, 'start', { task })).text.split('===== What to do next =====\n')[1]!;
     for (const task of ['post', 'cv']) expect(await next(task)).toMatch(/`read_files`[^]*`open_request`[^]*`start_request`[^]*`list_items`[^]*`save_edit`[^]*`finish_request`/);
-    expect(await next('job search')).toMatch(/`list_jobs`, then `open_job`/);
+    expect(await next('job search')).toMatch(/`list_jobs` has the ones the person picked, then `open_job`/);
     expect(await next('site')).toMatch(/the kind "site"[^]*the kind "media"[^]*only once a person publishes it/);
     expect(await next('other')).toContain('call `start` again');
     // Every tool it names is there.
