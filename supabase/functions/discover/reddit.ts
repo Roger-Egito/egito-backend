@@ -31,6 +31,6 @@ export function jobsOf(posts: any[]): CompanyJob[] {
     // The pinned ones are the rules. One whose author is gone has nobody to answer to.
     if (post.type !== 'post' || !title || !author || author === '[deleted]' || isStickied || !isHiring(title, flair, text)) return [];
     // Nobody says it's remote, because nearly all of them are.
-    return [{ id, title, company: `u/${author}`, url: `https://www.reddit.com${permalink}`, place: '', remote: !ON_SITE.test(`${title} ${text}`), posted: date(createdAt), text, kind: 'games' }];
+    return [{ id, title, company: `u/${author}`, url: new URL(permalink, 'https://www.reddit.com').href, place: '', remote: !ON_SITE.test(`${title} ${text}`), posted: date(createdAt), text, kind: 'games' }];
   });
 }

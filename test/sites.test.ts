@@ -186,7 +186,7 @@ describe('Reddit', () => {
     ['Join our team', '', 'We make games for fun.', false],
   ])('%s (%s)', (title, flair, text, is) => expect(isHiring(title, flair, text)).toBe(is));
 
-  const post = (id: string, over = {}) => ({ type: 'post', id, title: '[HIRING] Unity programmer', author: 'reef_games', permalink: `/r/gameDevJobs/comments/${id}/x/`, selfText: 'A small game.', linkFlairText: 'HIRING', isStickied: false, createdAt: '2026-12-27T10:00:00.000Z', ...over });
+  const post = (id: string, over = {}) => ({ type: 'post', id, title: '[HIRING] Unity programmer', author: 'reef_games', permalink: `https://www.reddit.com/r/gameDevJobs/comments/${id}/x/`, selfText: 'A small game.', linkFlairText: 'HIRING', isStickied: false, createdAt: '2026-12-27T10:00:00.000Z', ...over });
   test('turns a post into a job of whoever wrote it', () => {
     const jobs = jobsOf([post('1'), post('2', { isStickied: true }), post('3', { author: '[deleted]' }), post('4', { selfText: 'On-site in Oslo.' }), { type: 'status', warning: 'Not available' }]);
     expect(jobs).toEqual([
@@ -388,6 +388,24 @@ test('jobs of Work With Indies that were in the panel get their whole post, and 
       { title: 'sheet', description: 'The whole post\n\nMy notes', pay: '$10', is_remote: true, fit: 2, blockers: language, ratings: 0 },
     ]);
     expect((await db.query<{ title: string }>('select title from public.job_unrated() order by title')).rows.map(({ title }) => title)).toEqual(['approved', 'elsewhere', 'pending', 'studio']);
+  } finally {
+    await db.close();
+  }
+}, 60_000);
+
+test("saved links of Reddit's posts that had the site twice are mended, and others stay", async () => {
+  const twice = (id: string) => `https://www.reddit.comhttps://www.reddit.com/r/gameDevJobs/comments/${id}/x/`;
+  const db = await freshDb({
+    of: '20270103000000_job_reddit_links.sql',
+    run: async (old) => {
+      await old.query(`insert into public.jobs (lane, source, url, company, title) values ('site', 'Reddit', $1, 'u/reef', 'A'), ('site', 'Else', 'https://tidepool.test/1', 'Tidepool', 'B')`, [twice('1')]);
+      await old.query(`insert into public.job_finds (job_id, via, url) select id, 'reddit', url from public.jobs where title = 'A'`);
+      await old.query(`insert into public.job_misses (via, url, company, title, reason) values ('reddit', $1, 'u/reef', 'C', 'title')`, [twice('2')]);
+    },
+  });
+  try {
+    const { rows } = await db.query<{ url: string }>('select url from public.jobs union all select url from public.job_finds union all select url from public.job_misses order by url');
+    expect(rows.map(({ url }) => url)).toEqual(['https://tidepool.test/1', ...['1', '1', '2'].map((id) => `https://www.reddit.com/r/gameDevJobs/comments/${id}/x/`)]);
   } finally {
     await db.close();
   }
