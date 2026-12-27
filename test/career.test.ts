@@ -93,7 +93,7 @@ describe('what Claude knows before anyone asks', () => {
   test('every tool says whether it only reads', async () => {
     const { tools } = await mcp(ADMIN, 'tools/list', {});
     const reads = Object.fromEntries(tools.map((tool: { name: string; annotations: { readOnlyHint: boolean } }) => [tool.name, tool.annotations.readOnlyHint]));
-    expect(reads).toEqual({ list_items: true, read_item: true, create_item: false, duplicate_item: false, rename_item: false, edit_details: false, delete_item: false, answer_comment: false, finish_request: false, start_request: false, open_request: false, open_attachment: true, save_edit: false, start: true, read_files: true, search: true, list_proposals: true, propose_edit: false, propose_file: false, withdraw_proposal: false, list_jobs: true, unrated_jobs: true, rate_jobs: false, open_job: false, save_fit: false, past_answers: true, save_answers: false, set_header_background: false, put_cv_on_site: false, find_jobs: true, add_job: false, change_job_status: false });
+    expect(reads).toEqual({ list_items: true, read_item: true, create_item: false, duplicate_item: false, rename_item: false, edit_details: false, delete_item: false, answer_comment: false, finish_request: false, start_request: false, open_request: false, open_attachment: true, save_edit: false, start: true, read_files: true, search: true, list_proposals: true, propose_edit: false, propose_file: false, withdraw_proposal: false, list_jobs: true, unrated_jobs: true, rate_jobs: false, open_application: true, save_messages: false, open_job: false, save_fit: false, past_answers: true, save_answers: false, set_header_background: false, put_cv_on_site: false, find_jobs: true, add_job: false, change_job_status: false });
   });
 });
 

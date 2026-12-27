@@ -230,8 +230,8 @@ describe('the database', () => {
   });
   test('searches that were started are collected soon, and the next ones start at their time', async () => {
     await runAs(db, OWNER, 'select public.job_service_connect($1, $2)', ['bebity', 'some-key-aaaaaaaaaaaaaaa']);
-    // Both on Apify have the key, and only the one that was connected is on.
-    expect(await runAs(db, OWNER, `select via, has_key, is_on from public.job_services order by via`)).toEqual([{ via: 'bebity', has_key: true, is_on: true }, { via: 'fantastic', has_key: true, is_on: false }, { via: 'theirstack', has_key: false, is_on: false }]);
+    // All on Apify have the key, and only the one that was connected is on.
+    expect(await runAs(db, OWNER, `select via, has_key, is_on from public.job_services where key_of is not null order by via`)).toEqual([{ via: 'bebity', has_key: true, is_on: true }, { via: 'fantastic', has_key: true, is_on: false }, { via: 'reddit', has_key: true, is_on: false }, { via: 'theirstack', has_key: false, is_on: false }]);
     const when = () => one<{ minutes: number | null; read: boolean }>(`select round(extract(epoch from busy_until - now()) / 60)::int as minutes, read_at is not null as read from public.job_services where via = 'bebity'`);
     const run = { name: 'games home', run: 'run1', at: '2026-12-26T09:00:00Z' };
     expect(await next()).toMatchObject({ via: 'bebity', key: 'some-key-aaaaaaaaaaaaaaa', limit: 1800, pending: [] });
@@ -252,7 +252,9 @@ describe('the database', () => {
     await read('theirstack', [job(people('https://www.linkedin.com/in/ana-reef', 'javascript:alert(1)'))]);
     await read('bebity', [job(people('https://www.linkedin.com/in/ana-reef', 'https://www.linkedin.com/in/bo'))]);
     const got = async (user: string) => runAs<{ people: object[] }>(db, user, 'select people from public.job_facts');
-    expect(await got(ADMIN)).toEqual([{ people: [{ name: 'Ana Reef', role: 'Producer', url: 'https://www.linkedin.com/in/ana-reef' }, { name: 'Ana Reef', role: 'Producer', url: 'https://www.linkedin.com/in/bo' }] }]);
+    const [{ people: found }] = (await got(ADMIN)) as [{ people: object[] }];
+    expect(found).toHaveLength(2);
+    expect(found).toMatchObject([{ name: 'Ana Reef', role: 'Producer', url: 'https://www.linkedin.com/in/ana-reef' }, { name: 'Ana Reef', role: 'Producer', url: 'https://www.linkedin.com/in/bo' }]);
     expect(await runAs(db, EDITOR, 'select * from public.job_people')).toEqual([]);
   });
   test('only the Owner sees and changes the services, and nobody reads a key back', async () => {

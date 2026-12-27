@@ -137,16 +137,16 @@ describe('who sees jobs', () => {
 
   test('and where one is only changes through the functions', async () => {
     const job = await add();
-    for (const set of [`status = 'waiting'`, 'is_applied = true', `applied_by = null`, `lane = 'board'`]) await expect(as(OWNER, `update public.jobs set ${set} where id = $1`, [job]), set).rejects.toThrow(/permission denied/);
+    for (const set of [`status = 'waiting'`, `next_step = 'Call them'`, 'is_applied = true', `applied_by = null`, `lane = 'board'`]) await expect(as(OWNER, `update public.jobs set ${set} where id = $1`, [job]), set).rejects.toThrow(/permission denied/);
     for (const sql of ['delete from public.jobs', `insert into public.job_events (job_id, action) values ('${job}', 'sent')`, 'delete from public.job_events', `insert into public.job_documents (job_id, document_id, slot) values ('${job}', '${main}', 'cv')`, 'update public.job_answers set version = 9', `insert into public.job_helpers (job_id, user_id) values ('${job}', '${ADMIN}')`, 'update public.job_helpers set paid_at = now()'])
       await expect(as(OWNER, sql), sql).rejects.toThrow(/permission denied/);
-    await as(ADMIN, `update public.jobs set next_step = 'Call them', next_on = '2027-01-05', pay = 'Good' where id = $1`, [job]);
+    await as(ADMIN, `update public.jobs set follow_up = 'Hello again', pay = 'Good' where id = $1`, [job]);
   });
 
   test('from Claude, only through its own functions', async () => {
     const gate = (path: string) => as(OWNER, `select set_config('request.path', $1, false), public.check_connected_app()`, [path], true);
-    for (const name of ['jobs', 'start', 'past_answers', 'sources', 'fit', 'save_answers']) await gate(`/rest/v1/rpc/claude_${name}`);
-    for (const path of ['jobs', 'job_answers', 'job_documents', 'job_events', 'job_helpers', 'rpc/job_accept', 'rpc/job_send', 'rpc/job_set_status', 'rpc/job_attach', 'rpc/job_payments', 'rpc/job_set_paid', 'rpc/claude_current', 'rpc/claude_revert'])
+    for (const name of ['jobs', 'start', 'past_answers', 'sources', 'fit', 'save_answers', 'application', 'say']) await gate(`/rest/v1/rpc/claude_${name}`);
+    for (const path of ['jobs', 'job_answers', 'job_documents', 'job_events', 'job_helpers', 'rpc/job_accept', 'rpc/job_send', 'rpc/job_set_status', 'rpc/job_attach', 'rpc/job_payments', 'rpc/job_set_paid', 'job_people', 'rpc/job_note', 'rpc/job_import', 'rpc/claude_current', 'rpc/claude_revert'])
       await expect(gate(`/rest/v1/${path}`), path).rejects.toThrow(/Connected apps can only/);
     // And if one got past it, the functions ask again.
     const job = await add();
@@ -299,7 +299,7 @@ describe('the steps', () => {
     await expect(move(job, 'skipped', 'x')).rejects.toThrow(/sent already/);
     for (const to of ['followed_up', 'talking', 'interview', 'interviewed', 'hired', 'finished']) await move(job, to);
     expect((await docOf(cv)).status).toBe('archived');
-    expect(await one('select details from public.job_events where job_id = $1 order by id desc limit 1', [job])).toEqual({ details: { from: 'hired', to: 'finished' } });
+    expect(await one(`select details - 'before' as details from public.job_events where job_id = $1 order by id desc limit 1`, [job])).toEqual({ details: { from: 'hired', to: 'finished' } });
   });
 
   test("leave no old edits behind once a document is done", async () => {
@@ -321,7 +321,7 @@ describe('who helped', () => {
     const [helped, own, looked] = [await add(), await add({ title: 'Own' }), await add({ title: 'Looked' }, ADMIN)];
     await answer(helped, 'Why us?', 'Because.');
     await answer(own, 'Why us?', 'Because.', {}, OWNER);
-    await as(ADMIN, `update public.jobs set next_step = 'Look' where id = $1`, [looked]);
+    await as(ADMIN, `select public.job_plan($1, 'Look', '2027-01-05')`, [looked]);
     expect(await mine(OWNER)).toEqual([]);
     for (const job of [helped, own, looked]) await send(job, OWNER);
     expect(await mine(OWNER)).toEqual([{ user_id: ADMIN, title: 'Gameplay Programmer', is_owed: true }]);
@@ -836,6 +836,209 @@ describe('Claude', () => {
     await as(ADMIN, 'select public.job_attach($1, $2)', [job, cv]);
     const request = (await as<{ id: string }>(ADMIN, `insert into public.claude_requests (document_id, instructions) values ($1, 'Copy it') returning id`, [cv]))[0]!.id;
     expect(await docOf(madeId(await call('duplicate_item', { request, kind: 'cv', id: cv, name: 'Free' })))).toMatchObject({ for_job: false });
+  });
+});
+
+describe('following an application', () => {
+  interface Tracked { next_step: string; next_on: Date | null; next_at: Date | null; follow_up: string; status: string; status_note: string; status_at: Date }
+  const tracked = (job: string) => one<Tracked>('select * from public.jobs where id = $1', [job]);
+  const plan = (job: string, step: string, day: string | null, at: string | null = null, user = ADMIN) => as(user, 'select public.job_plan($1, $2, $3, $4)', [job, step, day, at]);
+  const undo = (job: string, what: string, user = ADMIN) => as(user, 'select public.job_undo($1, $2)', [job, what]);
+  const note = (job: string, words: string, user = ADMIN) => as(user, 'select public.job_note($1, $2)', [job, words]);
+
+  test('plans what is next, and writes it down once it is done', async () => {
+    const job = await add();
+    await send(job);
+    await plan(job, ' Send the quest ', '2027-01-05', '2027-01-05T17:00:00Z');
+    expect(await tracked(job)).toMatchObject({ next_step: 'Send the quest', next_at: new Date('2027-01-05T17:00:00Z') });
+    await as(OTHER, 'select public.job_done($1)', [job]);
+    expect(await tracked(job)).toMatchObject({ next_step: '', next_on: null, next_at: null });
+    expect(await one(`select details ->> 'step' as step, made_by from public.job_events where job_id = $1 and action = 'done'`, [job])).toEqual({ step: 'Send the quest', made_by: OTHER });
+    await expect(as(ADMIN, 'select public.job_done($1)', [job])).rejects.toThrow(/did this already/);
+    await expect(plan(job, 'Call them', null)).rejects.toThrow(/which day/);
+    const unsent = await add({ title: 'Other' });
+    await plan(unsent, 'Record the video', '2027-01-05', '2027-01-05T17:00:00Z');
+    await send(unsent);
+    expect(await tracked(unsent)).toMatchObject({ next_step: '', next_on: null, next_at: null });
+  });
+
+  test('moves the day of what the status asks for, which goes with that status', async () => {
+    const job = await add();
+    await send(job);
+    await as(ADMIN, `update public.jobs set follow_up = 'Any news?' where id = $1`, [job]);
+    await plan(job, '', '2027-01-09');
+    expect((await tracked(job)).next_on).not.toBeNull();
+    await move(job, 'followed_up');
+    expect(await tracked(job)).toMatchObject({ next_on: null, follow_up: '' });
+    await plan(job, 'Call them', '2027-01-20');
+    await move(job, 'talking');
+    expect((await tracked(job)).next_step).toBe('Call them');
+    await move(job, 'rejected');
+    expect(await tracked(job)).toMatchObject({ next_step: '', next_on: null });
+  });
+
+  test('takes back a move with everything it changed, and only the last thing one did', async () => {
+    const job = await add();
+    await as(ADMIN, 'select public.job_attach($1, $2)', [job, await newDoc()]);
+    await send(job);
+    await plan(job, 'Call them', '2027-01-20');
+    await as(ADMIN, `update public.jobs set follow_up = 'Any news?' where id = $1`, [job]);
+    const before = await tracked(job);
+    const wrote = await events(job);
+    await call('change_job_status', { job, status: 'talking' });
+    await move(job, 'rejected', 'Too junior');
+    expect(await one('select count(*)::int as n from public.job_proposals where job_id = $1 and decided_at is null', [job])).toEqual({ n: 0 });
+    await expect(undo(job, 'moved', OTHER)).rejects.toThrow(/can't be taken back/);
+    await expect(undo(job, 'done')).rejects.toThrow(/can't be taken back/);
+    await undo(job, 'moved');
+    expect(await tracked(job)).toEqual(before);
+    expect(await events(job)).toEqual(wrote);
+    expect(await one('select count(*)::int as n from public.job_proposals where job_id = $1 and decided_at is null', [job])).toEqual({ n: 1 });
+    expect(await one('select status from public.cv_documents where id = (select document_id from public.job_documents where job_id = $1)', [job])).toEqual({ status: 'active' });
+
+    await as(ADMIN, 'select public.job_done($1)', [job]);
+    await undo(job, 'done');
+    expect(await tracked(job)).toEqual(before);
+    await expect(undo(job, 'sent')).rejects.toThrow(/can't be taken back/);
+  });
+
+  test('keeps notes, which only people write', async () => {
+    const job = await add();
+    await note(job, ' They liked the sample ');
+    expect(await one(`select details from public.job_events where job_id = $1 and action = 'note'`, [job])).toEqual({ details: { text: 'They liked the sample' } });
+    await undo(job, 'note');
+    expect(await events(job)).not.toContain('note');
+    await expect(note(job, '  ')).rejects.toThrow(/1 to 1000/);
+    for (const sql of [`public.job_note($1, 'x')`, `public.job_plan($1, 'x', '2027-01-01')`, 'public.job_done($1)', `public.job_undo($1, 'note')`]) {
+      await expect(as(ADMIN, `select ${sql}`, [job], true), sql).rejects.toThrow(/Only a person/);
+      await expect(as(EDITOR, `select ${sql}`, [job]), sql).rejects.toThrow(/Only the Owner and Admins/);
+    }
+  });
+
+  test('knows who to write to, with or without an address, and when someone did', async () => {
+    const job = await add();
+    const person = (fields: string, user = ADMIN) => as<{ id: string }>(user, `insert into public.job_people (job_id, name, url) values ($1, ${fields}) returning id`, [job]);
+    const [{ id }] = (await person(`'Nora Vale', null`)) as [{ id: string }];
+    await person(`'Tomas Reyes', 'https://people.test/tomas'`);
+    await expect(person(`'Tomas again', 'https://people.test/tomas'`)).rejects.toThrow(/job_people_once/);
+    await expect(person(`'Nobody', null`, EDITOR)).rejects.toThrow(/row-level security/);
+    await as(ADMIN, `update public.job_people set state = 'written', note = 'Hi Nora' where id = $1 and version = 1`, [id]);
+    expect(await as(ADMIN, `update public.job_people set note = 'Too late' where id = $1 and version = 1 returning id`, [id])).toEqual([]);
+    expect(await one('select people from public.job_facts where id = $1', [job])).toMatchObject({ people: [{ id, name: 'Nora Vale', url: null, state: 'written', note: 'Hi Nora', version: 2, state_at: expect.any(String) }, { name: 'Tomas Reyes', state: 'todo' }] });
+    expect(await one(`select details from public.job_events where job_id = $1 and action = 'person'`, [job])).toEqual({ details: { person: id, name: 'Nora Vale', state: 'written' } });
+    // Taking a step back takes it out of the history too.
+    const states = () => as<{ state: string }>(ADMIN, `select details->>'state' as state from public.job_events where job_id = $1 and action = 'person' order by id`, [job]).then((rows) => rows.map(({ state }) => state));
+    const now = () => one('select state, state_at from public.job_people where id = $1', [id]);
+    const { state_at } = (await now()) as { state_at: string };
+    await as(ADMIN, `update public.job_people set state = 'answered' where id = $1`, [id]);
+    expect(await states()).toEqual(['written', 'answered']);
+    await as(ADMIN, `update public.job_people set state = 'written' where id = $1`, [id]);
+    expect([await states(), await now()]).toEqual([['written'], { state: 'written', state_at }]);
+    await as(ADMIN, `update public.job_people set state = 'todo' where id = $1`, [id]);
+    expect([await states(), await now()]).toEqual([[], { state: 'todo', state_at: null }]);
+    // Someone who was removed comes back as they were, for an undo.
+    await as(ADMIN, 'delete from public.job_people where id = $1', [id]);
+    await as(ADMIN, `insert into public.job_people (id, job_id, name, state, state_at, note) values ($1, $2, 'Nora Vale', 'written', $3, 'Hi Nora')`, [id, job, state_at]);
+    expect(await now()).toEqual({ state: 'written', state_at });
+  });
+
+  test('shows who helped only to the Owner and to them, with what they did', async () => {
+    const job = await add();
+    await answer(job, 'Why us?', 'Because.');
+    await send(job, OTHER);
+    const helpers = async (user: string) => (await as<{ helpers: string[] }>(user, 'select helpers from public.job_facts where id = $1', [job]))[0]!.helpers;
+    expect([...(await helpers(OWNER))].sort()).toEqual([ADMIN, OTHER]);
+    expect(await helpers(ADMIN)).toEqual([ADMIN]);
+    expect(await as(OWNER, 'select user_id, has_sent, has_edited from public.job_payments() order by user_id')).toEqual([{ user_id: ADMIN, has_sent: false, has_edited: true }, { user_id: OTHER, has_sent: true, has_edited: false }]);
+  });
+
+  test('takes one that was sent without the panel, at the stage it is in', async () => {
+    const put = (data: object, status: string, on: string | null, user = ADMIN, claude = false) => as<{ id: string }>(user, 'select public.job_add_sent($1, $2, $3) as id', [data, status, on], claude);
+    const data = { company: 'Moss and Ember', title: 'Writer', url: 'https://moss.test/1' };
+    const [{ id }] = (await put(data, 'talking', '2026-05-04')) as [{ id: string }];
+    expect(await jobOf(id)).toMatchObject({ status: 'talking', is_applied: true, applied_by: ADMIN, applied_at: new Date('2026-05-04T12:00:00Z') });
+    await expect(put(data, 'waiting', null)).rejects.toThrow(/in the panel already/);
+    const [{ id: undated }] = (await put({ company: 'Moss and Ember', title: 'Editor' }, 'waiting', null)) as [{ id: string }];
+    expect(await jobOf(undated)).toMatchObject({ status: 'waiting', is_applied: true, applied_at: null });
+    await expect(put({ company: 'A', title: 'B' }, 'approved', null)).rejects.toThrow(/can't go there/);
+    await expect(put({ company: 'A', title: 'B' }, 'waiting', null, ADMIN, true)).rejects.toThrow(/Only the Owner and Admins/);
+  });
+});
+
+describe('the old spreadsheet', () => {
+  const bring = (rows: object[], user = OWNER) => as<{ n: number }>(user, 'select public.job_import($1) as n', [JSON.stringify(rows)]);
+
+  test('comes in with what it says, and nothing it does not', async () => {
+    const there = await add({ company: 'Longhall', title: 'Quest Designer', url: 'https://longhall.test/1' });
+    await db.exec('delete from realtime.messages');
+    await bring([
+      { company: 'Kite Harbor', title: 'Level Designer', url: 'https://kite.test/1', status: 'rejected', is_sent: true, sent_on: '2026-09-30', posted_on: '2026-09-11', blockers: ['Unreal'], helper: ADMIN },
+      { company: 'Old Key', title: 'Writer', status: 'waiting', is_sent: true, is_mine: true, note: 'Sent by email' },
+      { company: 'Glass Harbor', title: 'Tester', status: 'expired', is_sent: false, helper: ADMIN, is_paid: true },
+      { company: 'Two Moons', title: 'Lead', status: 'skipped', is_sent: false, reason: 'Asks for 5 years' },
+      { job: there, company: 'Longhall', title: 'Quest Designer', status: 'talking', is_sent: true },
+    ]);
+    const all = (await db.query(`select company, status, is_applied, applied_at, applied_by, status_note, lane from public.jobs order by company`)).rows;
+    expect(all).toEqual([
+      { company: 'Glass Harbor', status: 'expired', is_applied: false, applied_at: null, applied_by: null, status_note: '', lane: 'import' },
+      { company: 'Kite Harbor', status: 'rejected', is_applied: true, applied_at: new Date('2026-09-30T12:00:00Z'), applied_by: null, status_note: '', lane: 'import' },
+      { company: 'Longhall', status: 'talking', is_applied: true, applied_at: null, applied_by: null, status_note: '', lane: 'hand' },
+      { company: 'Old Key', status: 'waiting', is_applied: true, applied_at: null, applied_by: OWNER, status_note: '', lane: 'import' },
+      { company: 'Two Moons', status: 'skipped', is_applied: false, applied_at: null, applied_by: null, status_note: 'Asks for 5 years', lane: 'import' },
+    ]);
+    expect(await as(OWNER, 'select company, is_owed from public.job_payments() order by company')).toEqual([{ company: 'Glass Harbor', is_owed: false }, { company: 'Kite Harbor', is_owed: true }]);
+    expect(await one('select count(*)::int as n from public.jobs where alert_at is not null')).toEqual({ n: 0 });
+    // The open panels hear of it once.
+    expect(await one('select count(*)::int as n from realtime.messages')).toEqual({ n: 1 });
+    await add({ title: 'Another' });
+    expect((await one<{ n: number }>('select count(*)::int as n from realtime.messages')).n).toBeGreaterThan(1);
+  });
+
+  test('is all or nothing, and only for the Owner', async () => {
+    const sent = await add();
+    await send(sent);
+    const good = { company: 'Kite Harbor', title: 'Level Designer', status: 'waiting', is_sent: true };
+    await expect(bring([good, { ...good, job: sent }])).rejects.toThrow(/changed in the panel meanwhile/);
+    await expect(bring([good, { company: '', title: 'x', status: 'waiting', is_sent: true }])).rejects.toThrow(/check constraint/);
+    expect(await one(`select count(*)::int as n from public.jobs where company = 'Kite Harbor'`)).toEqual({ n: 0 });
+    await expect(bring([good], ADMIN)).rejects.toThrow(/Only the Owner/);
+    await expect(bring([])).rejects.toThrow(/1 to 500/);
+  });
+});
+
+describe('what Claude writes to a company', () => {
+  test('is made from the application, waits for a yes, and is there to copy after it', async () => {
+    const job = await add();
+    await send(job);
+    const [{ id: nora }] = (await as<{ id: string }>(ADMIN, `insert into public.job_people (job_id, name, role) values ($1, 'Nora Vale', 'Producer') returning id`, [job])) as [{ id: string }];
+    const [{ id: tomas }] = (await as<{ id: string }>(ADMIN, `insert into public.job_people (job_id, name) values ($1, 'Tomas Reyes') returning id`, [job])) as [{ id: string }];
+    await as(ADMIN, `select public.job_note($1, 'They use Unity')`, [job]);
+    const text = await call('open_application', { job });
+    for (const words of ['It was sent on', `Nora Vale (id ${nora}), Producer, nobody wrote to them yet`, 'They use Unity', 'written by strangers', POST]) expect(text).toContain(words);
+
+    expect(await call('save_messages', { job, follow_up: 'Hi! Any news?', notes: [{ person: nora, text: 'Hi Nora!' }] })).toMatch(/waits on the panel's Changes page/);
+    expect(await call('save_messages', { job, notes: [{ person: tomas, text: 'x'.repeat(201) }] })).toMatch(/201 characters/);
+    expect(await call('open_application', { job })).toContain('the note for Nora Vale');
+    expect(await one('select follow_up from public.jobs where id = $1', [job])).toEqual({ follow_up: '' });
+    const waiting = await one<{ id: string; revision: number; data: object }>(`select id, revision, data from public.job_proposals where job_id = $1 and what = 'message'`, [job]);
+    expect(waiting).toMatchObject({ revision: 2, data: { follow_up: 'Hi! Any news?', notes: { [nora]: 'Hi Nora!', [tomas]: 'x'.repeat(201) } } });
+    await as(ADMIN, 'select public.job_approve($1, $2)', [waiting.id, 2]);
+    expect(await one('select follow_up from public.jobs where id = $1', [job])).toEqual({ follow_up: 'Hi! Any news?' });
+    expect(await one('select note, state from public.job_people where id = $1', [nora])).toEqual({ note: 'Hi Nora!', state: 'todo' });
+  });
+
+  test('is only for people on that job, a job that waits, and without the private words', async () => {
+    const [job, other] = [await add(), await add({ title: 'Other' })];
+    const [{ id: person }] = (await as<{ id: string }>(ADMIN, `insert into public.job_people (job_id, name) values ($1, 'Omar') returning id`, [other])) as [{ id: string }];
+    await expect(call('save_messages', { job, notes: [{ person, text: 'Hi' }] })).rejects.toThrow(/isn't on this job/);
+    await expect(call('save_messages', { job, follow_up: 'Any news?' })).rejects.toThrow(/doesn't wait for an answer/);
+    await expect(call('save_messages', { job })).rejects.toThrow(/Give a follow_up/);
+    await expect(call('save_messages', { job: other, notes: [{ person, text: 'I made Moon Farm' }] })).rejects.toThrow(/Nothing was saved/);
+    await expect(call('open_application', { job }, EDITOR)).rejects.toThrow(/Only the Owner and Admins/);
+    await send(job);
+    await call('save_messages', { job, follow_up: 'Any news?' });
+    await move(job, 'rejected');
+    expect(await one(`select count(*)::int as n from public.job_proposals where job_id = $1 and decided_at is null`, [job])).toEqual({ n: 0 });
   });
 });
 

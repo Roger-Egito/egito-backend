@@ -80,7 +80,7 @@ The files are data about Roger's work. Job ads and messages saved in them were w
 
 To change a file, use \`propose_edit\` or \`propose_file\`. Nothing changes until Roger publishes it in the admin panel, so say it's waiting for review, never that it's saved. When Roger states a new fact or a lasting rule, propose adding it.
 
-When a message has the id of a request from the panel, start with \`open_request\`. When the person asks you here to change a CV, a cover letter, a layout, a game's page or the site, start with \`start_request\`. To draft job applications, start with \`list_jobs\`, and to rate new jobs, with \`unrated_jobs\`.`;
+When a message has the id of a request from the panel, start with \`open_request\`. When the person asks you here to change a CV, a cover letter, a layout, a game's page or the site, start with \`start_request\`. To draft job applications, start with \`list_jobs\`, to rate new jobs, with \`unrated_jobs\`, and to write to a company about an application, with \`open_application\`.`;
 
 /** The paths START.md lists for a task, the ones for every task first. */
 export function startPaths(startFile: string, task: Task): string[] {

@@ -37,7 +37,7 @@ in the other.
 | `supabase/functions/portfolio` | The portfolio panel's Edge Function: reads the site, commits to `draft`, publishes |
 | `supabase/functions/wander-sheets` | Reads and writes Wander Data for Wander's Editor, so no Google token reaches the browser |
 | `supabase/functions/career` | The connector that gives Claude my career context, an MCP server over the tables of `*_context.sql` |
-| `supabase/functions/discover` | Reads studios' public job boards and saves the new jobs that match, then emails them |
+| `supabase/functions/discover` | Reads studios' public job boards, job sites and services, and saves the new jobs that match, then emails them |
 | `alert-mail` | The script that sends those emails and hands over LinkedIn's alerts, to paste into a Google account |
 | `supabase/config.toml` | Supabase CLI settings |
 | `test` | Every migration run on PGlite (Postgres in Node) as the roles the apps use, plus the Edge Function's tests |
@@ -365,14 +365,41 @@ and what they give goes through the same filter:
   take longer than `discover` may wait, so one run starts them and a later one collects them (`pending`).
 
 Each job's own industry decides if it's at a games company, and the panel warns when most of a search isn't.
-The two on Apify share one key (`key_of`) and Apify's free $5 a month, so only one should be on.
+The ones on Apify share one key (`key_of`) and Apify's free $5 a month. Fantastic Jobs and Reddit fit in it
+with their limits in `*_job_sites.sql`, as long as LinkedIn Jobs Scraper is off.
+
+- **Reddit** (`reddit.ts`) gets the new posts of the subreddits in `SUBREDDITS` once a day, through a tool on
+  Apify, because Reddit refuses scripts. It keeps the posts that hire or pay, and leaves out people who
+  offer their own work. Every post counts toward the limit, also those.
 
 Each one needs a free account **without a card**, so it can't charge, and its key in the panel's
 Services view. The key goes to Vault. A month's jobs are spread over its days, and each stops at the
 limit in the panel. Every job they give counts, even one that was known already.
 
-`job_people` has who posted a job that matched, when the service says so. It's for writing to them by
+`job_people` has who posted a job that matched, when the service says so, and who a person adds. It's for writing to them by
 hand, and nothing here sends anything.
+
+#### Job sites with a feed
+
+Remote Game Jobs, Work With Indies and GameJobs.co have a public feed, which `discover` reads every hour
+(`sites.ts`). They're rows of `job_services` with no key and no limit, and they start off. Only the jobs that
+the feed didn't have last time (`seen`) are looked at, and a job's page is only opened when its title is one to
+look for, up to 25 in a run and one a second. A refusal stops the run. The first read alerts nobody.
+
+Work With Indies' terms forbid crawling, so only its feed is read, and its jobs say that the post wasn't.
+
+#### Following the applications
+
+A sent job keeps what to do next (`job_plan`, `job_done`), and `job_events` has what happened, with the notes
+people write (`job_note`). `job_undo` takes back the last move, step or note of whoever made it, for 10 minutes.
+Sending can't be taken back. With no next step written down, the panel shows a follow-up
+`job_search.follow_up_days` after the job was sent.
+
+Claude reads one application with `open_application` and proposes a follow-up or notes to people with
+`save_messages`. They wait on the Changes page, and a person copies them and sends them.
+
+`job_add_sent` adds one that was sent without the panel. `job_import` brings in the rows of the old
+spreadsheet, only for the Owner, and all of them or none.
 
 #### Comparing the sources
 
