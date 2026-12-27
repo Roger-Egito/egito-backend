@@ -59,6 +59,9 @@ const decode = (text: string) =>
     return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : '';
   });
 
+/** What an element of a feed says, or nothing when it isn't there. */
+export const inTag = (name: string, xml: string) => decode((new RegExp(`<${name}\\b[^>]*>([\\s\\S]*?)</${name}>`).exec(xml)?.[1] ?? '').replace(/^\s*<!\[CDATA\[([\s\S]*)\]\]>\s*$/, '$1')).trim();
+
 /** The words of a piece of HTML, one line for each paragraph and bullet. */
 export const plain = (html: string) =>
   decode(
@@ -154,7 +157,7 @@ const readers: Record<SystemName, System> = {
     list: ({ slug }) => ({ url: `https://${slug.includes('.') ? slug : `${slug}.teamtailor.com`}/jobs.rss` }),
     read: (body) => ({
       jobs: [...body.matchAll(/<item>([\s\S]*?)<\/item>/g)].map(([, item]) => {
-        const tag = (name: string, of = item!) => decode((new RegExp(`<${name}\\b[^>]*>([\\s\\S]*?)</${name}>`).exec(of)?.[1] ?? '').replace(/^\s*<!\[CDATA\[([\s\S]*)\]\]>\s*$/, '$1')).trim();
+        const tag = (name: string, of = item!) => inTag(name, of);
         const url = tag('link');
         const status = tag('remoteStatus');
         return {
@@ -227,17 +230,22 @@ const readers: Record<SystemName, System> = {
   },
 };
 
-/** The text of the JobPosting a page carries for search engines. */
-function postedText(page: string): string {
+/** The JobPosting a page carries for search engines. */
+export function postingIn(page: string): Json | undefined {
   for (const [, data] of page.matchAll(/<script[^>]*application\/ld\+json[^>]*>([\s\S]*?)<\/script>/gi)) {
     try {
       const found = [JSON.parse(data!) as Json].flat().flatMap((item) => item['@graph'] ?? item).find((item: Json) => item['@type'] === 'JobPosting');
-      if (found) return plain(/&lt;\w/.test(found.description) ? decode(found.description) : found.description);
+      if (found) return found;
     } catch {
       // Not every one of these is valid. The next one may be.
     }
   }
-  return '';
+  return undefined;
+}
+/** Its text, which some pages escape once more. */
+export function postedText(page: string): string {
+  const text = postingIn(page)?.description ?? '';
+  return plain(/&lt;\w/.test(text) ? decode(text) : text);
 }
 
 export const askList = (board: Board, from = 0) => readers[board.system].list(board, from);

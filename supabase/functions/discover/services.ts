@@ -1,15 +1,17 @@
 /**
  * Services that collect job posts from many sites and hand them over for a price, which here is only
- * what they give for free. TheirStack gets every search. The two on Apify share its credit, so they
- * only get the games companies. No Deno APIs, like run.ts. Their formats come from their docs,
- * read on 2026-12-26:
+ * what they give for free. TheirStack gets every search. The ones on Apify share its credit: two only get
+ * the games companies, and one gets the posts of subreddits where people hire (reddit.ts). No Deno APIs,
+ * like run.ts. Their formats come from their docs, read on 2026-12-26 and 2026-12-27:
  * https://theirstack.com/en/docs/api-reference/jobs/search_jobs_v1
  * https://apify.com/fantastic-jobs/advanced-linkedin-job-search-api
  * https://apify.com/bebity/linkedin-jobs-scraper
+ * https://apify.com/automation-lab/reddit-scraper
  * https://docs.apify.com/api/v2
  */
 import { date } from './boards.ts';
 import type { Rules } from './filter.ts';
+import { jobsOf, SUBREDDITS } from './reddit.ts';
 import type { World } from './run.ts';
 import { type CompanyJob, type Sorted, sortJobs } from './sort.ts';
 
@@ -41,11 +43,13 @@ export interface ServiceRead extends Sorted {
   problem: string | null;
   /** Why it looked for nothing, for whoever asked for the search. */
   note: string | null;
+  /** What a site's feed has now, only for sites (sites.ts). */
+  seen?: string[];
 }
 
 interface Search {
-  /** Every job of games companies, or only the titles to look for at any company. */
-  what: 'games' | 'titles';
+  /** Every job of games companies, only the titles to look for at any company, or what people posted. */
+  what: 'games' | 'titles' | 'posts';
   where: 'remote' | 'home';
   since: Date;
   now: Date;
@@ -230,6 +234,25 @@ export const SERVICES: Record<string, Service> = {
         };
       }),
   },
+  reddit: {
+    name: 'Reddit',
+    finds: ['posts'],
+    isSlow: true,
+    least: SUBREDDITS.length,
+    most: 100,
+    ask(search, key) {
+      // Its price list and its page don't agree on what a post costs. This is the higher one, rounded up.
+      const cap = (0.003 + search.most * 0.0012).toFixed(4);
+      return post(`${APIFY}/acts/automation-lab~reddit-scraper/runs?maxTotalChargeUsd=${cap}&timeout=600`, key, {
+        urls: SUBREDDITS.map((name) => `https://www.reddit.com/r/${name}/`),
+        sort: 'new',
+        postedAfter: search.since.toISOString(),
+        maxPostsPerSource: Math.floor(search.most / SUBREDDITS.length),
+        includeComments: false,
+      });
+    },
+    read: jobsOf,
+  },
 };
 
 /** The country among the ways to say where I live. */
@@ -330,7 +353,8 @@ export async function readService(due: DueService, world: Pick<World, 'fetch' | 
   }
   if (!home) return end("None of the words for where I live is a country's name in English");
 
-  const all = service.finds.flatMap((what) => (['remote', 'home'] as const).map((where) => ({ what, where })));
+  // Posts don't say where, so there's one search for all of them.
+  const all = service.finds.flatMap((what) => (what === 'posts' ? (['remote'] as const) : (['remote', 'home'] as const)).map((where) => ({ what, where })));
   const first = Math.floor(Date.parse(due.today) / DAY) % all.length;
   const turns = [...all.slice(first), ...all.slice(0, first)];
   // What the ones that were only started may still give.
@@ -341,7 +365,7 @@ export async function readService(due: DueService, world: Pick<World, 'fetch' | 
     if (left < service.least && turn === 0) note = due.limit - due.usedMonth < service.least ? "This month's jobs are used up" : "Today's share is used up, and starts again at midnight";
     if (left < service.least || world.now() > until) break;
     const most = Math.min(service.most, Math.max(service.least, Math.floor(left / (turns.length - turn))));
-    const name = `${what} ${where}`;
+    const name = what === 'posts' ? what : `${what} ${where}`;
     // Never further back than a week, or a long pause would spend it all on old jobs.
     const since = new Date(Math.max(Date.parse(due.searched[name] ?? '') || now.getTime() - DAY, now.getTime() - 7 * DAY));
     try {

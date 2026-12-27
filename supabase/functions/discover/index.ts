@@ -1,5 +1,5 @@
 /**
- * Reads the job boards that are due, LinkedIn's alert emails and the services that sell job posts,
+ * Reads the job boards that are due, LinkedIn's alert emails, job sites and the services that sell posts,
  * saves the new jobs that match and emails them. Only the database calls it (`discover_call`), with a
  * key that it made and checks itself. The answer goes out right away, and the work goes on in the
  * background.
@@ -10,6 +10,7 @@ import type { Rules } from './filter.ts';
 import { type Inbox, type MailRead, readInbox } from './linkedin.ts';
 import { discover, type DueBoard, type Store } from './run.ts';
 import { readService, type DueService, SERVICES } from './services.ts';
+import { type DueSite, readSite, SITES } from './sites.ts';
 
 /** Supabase's own, which Deno's types don't have. It keeps the function going after its answer. */
 declare const EdgeRuntime: { waitUntil(work: Promise<unknown>): void };
@@ -30,6 +31,7 @@ function rows<T>({ data, error }: { data: unknown; error: { message: string } | 
 const LAST_MAIL = 120_000;
 /** The last moment to start a search of a service, which can take most of a minute. */
 const LAST_SEARCH = 60_000;
+const wait = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
 
 async function mail(key: string, start: number) {
   if (Date.now() - start > LAST_MAIL) return;
@@ -52,10 +54,11 @@ async function linkedIn(key: string) {
 async function services(key: string, start: number) {
   // One that's handed out counts as read, so none is without the time for it.
   while (Date.now() - start < LAST_SEARCH) {
-    const due = rows<DueService | null>(await supabase.rpc('discover_service', { key }));
+    const due = rows<(DueService & DueSite) | null>(await supabase.rpc('discover_service', { key }));
     if (!due) return;
-    const { jobs, misses, used, searched, pending, problem, note } = await readService(due, { fetch, now: Date.now }, start + LAST_SEARCH);
-    const added = rows<number>(await supabase.rpc('discover_service_read', { key, via: due.via, source: SERVICES[due.via]!.name, jobs, misses, used, searched, problem, pending, note }));
+    const site = SITES[due.via];
+    const { jobs, misses, used, searched, pending, problem, note, seen = null } = await (site ? readSite(due, { fetch, now: Date.now, wait }, start + LAST_SEARCH) : readService(due, { fetch, now: Date.now }, start + LAST_SEARCH));
+    const added = rows<number>(await supabase.rpc('discover_service_read', { key, via: due.via, source: (site ?? SERVICES[due.via]!).name, jobs, misses, used, searched, problem, pending, note, seen }));
     console.log(JSON.stringify({ service: due.via, used, matched: jobs.length, added, started: pending.length, problem, note }));
   }
 }
@@ -76,7 +79,7 @@ Deno.serve(async (request) => {
       rows(await supabase.rpc('discover_fail', { key, board, problem }));
     },
   };
-  const reading = discover(boards, rules, store, { fetch, now: Date.now, wait: (ms) => new Promise((done) => setTimeout(done, ms)) }).then((done) => console.log(JSON.stringify(done)));
+  const reading = discover(boards, rules, store, { fetch, now: Date.now, wait }).then((done) => console.log(JSON.stringify(done)));
   EdgeRuntime.waitUntil(
     Promise.all([reading, linkedIn(key), services(key, start)].map((work) => work.catch((problem) => console.error(problem))))
       .then(() => mail(key, start))

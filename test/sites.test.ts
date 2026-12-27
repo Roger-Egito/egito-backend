@@ -1,0 +1,229 @@
+/**
+ * Job sites with a feed, and the posts of subreddits where people hire. Every job, company and person here is
+ * made up, in the shape each site had on 2026-12-27.
+ */
+import type { PGlite } from '@electric-sql/pglite';
+import { beforeAll, beforeEach, describe, expect, test } from 'vitest';
+import type { Rules } from '../supabase/functions/discover/filter.ts';
+import { isHiring, jobsOf } from '../supabase/functions/discover/reddit.ts';
+import { type DueService, readService } from '../supabase/functions/discover/services.ts';
+import { type DueSite, readSite } from '../supabase/functions/discover/sites.ts';
+import { freshDb, runAs, runAsService } from './db.ts';
+
+const RULES: Rules = {
+  home: ['Coral City', 'Norway', 'South America'],
+  fields: { games: { titles: [], not: ['artist*'], unsure: true }, ai: { titles: [], not: [], unsure: false }, other: { titles: ['tester'], not: [], unsure: false } },
+  core: ['designer*', 'tester*'],
+  senior: ['senior'],
+  high: ['director*'],
+  years: 5,
+};
+const NOW = Date.parse('2026-12-27T12:00:00Z');
+const LATER = NOW + 60_000;
+const FIRST = { first: '2026-12-01T00:00:00.000Z' };
+const due = (via: string, over: Partial<DueSite> = {}): DueSite => ({ via, searched: FIRST, seen: [], rules: RULES, fields: {}, ...over });
+
+/** Answers each address with its page, and 404 for any other. */
+function web(pages: Record<string, string | number>) {
+  const asked: string[] = [];
+  let clock = NOW;
+  const world = {
+    fetch: async (url: string) => {
+      asked.push(url);
+      const page = pages[url] ?? 404;
+      return typeof page === 'number' ? new Response('', { status: page }) : new Response(page);
+    },
+    now: () => clock,
+    wait: async (ms: number) => void (clock += ms),
+  };
+  return { asked, world };
+}
+const rss = (...items: string[]) => `<?xml version="1.0"?><rss><channel><title>A site</title>${items.join('')}</channel></rss>`;
+
+describe('Remote Game Jobs', () => {
+  const FEED = 'https://remotegamejobs.com/feed.rss';
+  const url = (id: string) => `https://remotegamejobs.com/jobs/${id}`;
+  const item = (id: string, title: string, posted = 'Sat, 26 Dec 2026 10:00:00 +0000') => `<item><title>Tidepool &amp; Co is hiring ${title} (Remote Job)</title><link>${url(id)}</link><pubDate>${posted}</pubDate><description>Cut short</description></item>`;
+  const page = (over = {}) => `<html><script type="application/ld+json">${JSON.stringify({ '@type': 'JobPosting', description: '<div>We make games.</div><div>Be kind.</div>', applicantLocationRequirements: [{ name: 'Sweden' }, { name: 'Norway' }], baseSalary: { currency: 'USD', value: { minValue: 10, maxValue: 20, unitText: 'HOUR' } }, ...over })}</script></html>`;
+
+  test('opens the pages of the titles to look for, and only those', async () => {
+    const { asked, world } = web({ [FEED]: rss(item('1', 'Tester'), item('2', '3D Artist')), [url('1')]: page() });
+    const read = await readSite(due('remotegamejobs'), world, LATER);
+    expect(asked).toEqual([FEED, url('1')]);
+    expect(read).toMatchObject({ used: 2, problem: null, seen: [url('1'), url('2')], misses: [{ title: '3D Artist', company: 'Tidepool & Co', url: url('2'), reason: 'title' }] });
+    expect(read.jobs).toMatchObject([{ title: 'Tester', company: 'Tidepool & Co', url: url('1'), place: 'Sweden, Norway', pay: '10 to 20 USD per hour', text: 'We make games.\nBe kind.', posted: '2026-12-26T10:00:00.000Z', isRemote: true, reach: 'open', alert: true }]);
+  });
+  test('a job for every country there is says so in a word', async () => {
+    const { world } = web({ [FEED]: rss(item('1', 'Tester')), [url('1')]: page({ applicantLocationRequirements: Array.from({ length: 240 }, (_, n) => ({ name: `Country ${n}` })) }) });
+    expect((await readSite(due('remotegamejobs'), world, LATER)).jobs).toMatchObject([{ place: 'Anywhere', reach: 'open', why: 'Remote, from anywhere' }]);
+  });
+  test("what it had last time isn't looked at again", async () => {
+    const { asked, world } = web({ [FEED]: rss(item('1', 'Tester')) });
+    expect(await readSite(due('remotegamejobs', { seen: [url('1'), url('gone')] }), world, LATER)).toMatchObject({ used: 0, jobs: [], misses: [], seen: [url('1')] });
+    expect(asked).toEqual([FEED]);
+  });
+  test('the first read alerts nobody, and only keeps what I can clearly take', async () => {
+    const { asked, world } = web({ [FEED]: rss(item('1', 'Tester'), item('2', 'Designer'), item('3', 'Tester', 'Sun, 01 Nov 2026 10:00:00 +0000')), [url('1')]: page(), [url('2')]: page({ applicantLocationRequirements: { name: 'Canada' } }) });
+    const read = await readSite(due('remotegamejobs', { searched: {} }), world, LATER);
+    expect(asked).toEqual([FEED, url('1'), url('2')]);
+    expect(read).toMatchObject({ jobs: [{ title: 'Tester', alert: false }], misses: [{ title: 'Designer', url: url('2'), reason: 'place', why: 'Remote, but listed in Canada' }], searched: { first: '2026-12-27T12:00:00.000Z' } });
+    expect(read.seen).toHaveLength(3);
+    // Later on, a job like the second one is kept to look at.
+    expect((await readSite(due('remotegamejobs', { seen: [url('1')] }), world, LATER)).jobs).toMatchObject([{ title: 'Designer', reach: 'ask' }]);
+  });
+  test('a job that is gone is done with, and one that fails waits', async () => {
+    const { world } = web({ [FEED]: rss(item('1', 'Tester'), item('2', 'Tester'), item('3', 'Tester')), [url('2')]: 500, [url('3')]: page() });
+    expect(await readSite(due('remotegamejobs'), world, LATER)).toMatchObject({ used: 2, jobs: [{ url: url('3') }], seen: [url('1'), url('3')], problem: "Remote Game Jobs: answered 500 for a job's page" });
+  });
+  test('stops at a refusal, instead of asking for the next page', async () => {
+    const { asked, world } = web({ [FEED]: rss(item('1', 'Tester'), item('2', 'Tester')), [url('1')]: 429, [url('2')]: page() });
+    expect(await readSite(due('remotegamejobs'), world, LATER)).toMatchObject({ jobs: [], seen: [], problem: "Remote Game Jobs: answered 429 for a job's page" });
+    expect(asked).toEqual([FEED, url('1')]);
+  });
+  test('opens 25 pages at most, a second apart, and none after its time', async () => {
+    const many = Array.from({ length: 30 }, (_, n) => String(n));
+    const { asked, world } = web({ [FEED]: rss(...many.map((id) => item(id, 'Tester'))), ...Object.fromEntries(many.map((id) => [url(id), page()])) });
+    expect((await readSite(due('remotegamejobs'), world, LATER)).seen).toHaveLength(25);
+    expect([asked.length, world.now() - NOW]).toEqual([26, 25_000]);
+    expect((await readSite(due('remotegamejobs'), web({ [FEED]: rss(item('1', 'Tester')) }).world, NOW - 1)).seen).toEqual([]);
+  });
+  test('says so when the feed is refused or changed, and keeps what it had', async () => {
+    const problem = async (page: string | number) => {
+      const read = await readSite(due('remotegamejobs'), web({ [FEED]: page }).world, LATER);
+      expect(read.seen).toBeUndefined();
+      return read.problem;
+    };
+    expect(await problem(403)).toBe('Remote Game Jobs answered 403');
+    expect(await problem('<html>Hello</html>')).toContain("doesn't look like before");
+    expect(await problem(rss('<item><title>Something else</title></item>'))).toContain("doesn't look like before");
+    expect((await readSite(due('remotegamejobs'), web({ [FEED]: rss(item('2', 'Artist'), '<item><title>Something else</title></item>') }).world, LATER)).problem).toBe("1 of the 2 jobs in Remote Game Jobs's feed couldn't be read");
+  });
+});
+
+describe('Work With Indies', () => {
+  const FEED = 'https://www.workwithindies.com/careers/rss.xml';
+  const url = (id: string) => `https://www.workwithindies.com/careers/${id}`;
+  const item = (id: string, title: string) => `<item><title>${title}</title><link>${url(id)}</link><description>We make games.  Tags: [Design] [Freelance]</description><pubDate>Sat, 26 Dec 2026 00:00:00 GMT</pubDate></item>`;
+  test('reads its feed and never a page, and says the post was not checked', async () => {
+    const { asked, world } = web({ [FEED]: rss(item('1', 'Tidepool is hiring a Tester to work from Anywhere'), item('2', 'Tidepool is hiring an Artist to work from Oslo')) });
+    const read = await readSite(due('workwithindies'), world, LATER);
+    expect(asked).toEqual([FEED]);
+    expect(read).toMatchObject({ problem: null, misses: [{ title: 'Artist', place: 'Oslo' }], jobs: [{ title: 'Tester', company: 'Tidepool', url: url('1'), place: 'Anywhere', isRemote: true, reach: 'open', warnings: [{ text: "Only the short text of the site's feed was checked, not the post", level: 'low' }] }] });
+  });
+  test('knows a region or a time zone from a city', async () => {
+    const places = ['NA, SA, or EU', 'GMT ± 2 hours', 'PT, CT, or ET', 'NA & EU timezones', 'Europe', 'Hartford, CT', 'United Kingdom'];
+    const { world } = web({ [FEED]: rss(...places.map((place, n) => item(String(n), `Tidepool is hiring a  Designer ${n} to work from ${place}`))) });
+    const { jobs } = await readSite(due('workwithindies'), world, LATER);
+    expect(jobs.map(({ place, isRemote, reach }) => [place, isRemote, reach])).toEqual([
+      ['North America, South America, or Europe', true, 'open'],
+      ['GMT ± 2 hours', true, 'ask'],
+      ['PT, CT, or ET', true, 'ask'],
+      ['North America & Europe timezones', true, 'ask'],
+      ['Europe', true, 'ask'],
+      ['Hartford, CT', undefined, 'ask'],
+      ['United Kingdom', undefined, 'ask'],
+    ]);
+    expect(jobs.at(-1)!.why).toBe("Listed in United Kingdom, and the feed doesn't say if it's remote");
+  });
+});
+
+describe('GameJobs.co', () => {
+  const FEED = 'https://gamejobs.co/?format=atom';
+  const url = (id: string) => `https://gamejobs.co/${id}`;
+  const entry = (id: string, title: string) => `<entry>\n<title>${title}</title><id>${url(id)}</id><link rel="alternate" href="${url(id)}"></link><updated>2026-12-26T10:00:00+00:00</updated></entry>`;
+  const page = (place: string, over = '') => `<article class="w800"><h1>Tester</h1><div><a href="/search?c=x" class="c">Tidepool</a></div><div><a href="/search?w=x" class="w">${place}</a></div>${over}<div><a class="btn mr10" href="https://jobs.lever.co/tidepool/1?a=1&amp;b=2" rel="nofollow">Apply</a></div><div class="job-description"><div><p>We make games.</p></div></div><div data-nosnippet class="banner-ad">Ad</div></article>`;
+  test("gets the place, the text and the studio's own post from the page", async () => {
+    const { world } = web({ [FEED]: `<feed>${entry('1', 'Tester at Large at Tidepool')}</feed>`, [url('1')]: page('Remote') });
+    expect((await readSite(due('gamejobs'), world, LATER)).jobs).toMatchObject([{ title: 'Tester at Large', company: 'Tidepool', url: 'https://jobs.lever.co/tidepool/1?a=1&b=2', seenAt: url('1'), place: 'Remote', isRemote: true, text: 'We make games.', reach: 'open' }]);
+  });
+  test('leaves out one that closed, and says when the page changed', async () => {
+    const { world } = web({ [FEED]: `<feed>${entry('1', 'Tester at Tidepool')}${entry('2', 'Tester at Driftwood')}</feed>`, [url('1')]: page('Oslo, Norway', '<p>This job might no longer be available.</p>'), [url('2')]: '<html>New look</html>' });
+    expect(await readSite(due('gamejobs'), world, LATER)).toMatchObject({ jobs: [], misses: [], seen: [url('1')], problem: "GameJobs.co: A job's page doesn't look like before" });
+  });
+});
+
+describe('Reddit', () => {
+  test.each([
+    ['[HIRING] Unity programmer for a card game', '', '', true],
+    ['[Paid] Need a level designer', '', '', true],
+    ['Looking for a composer', 'HIRING', 'We have a budget.', true],
+    ['Looking for a writer', '', 'This is a paid position.', true],
+    ['[HIRING] Someone to work on my game', '', 'No agencies. People for hire can write me.', true],
+    ['Looking for work with us on a paid project', '', '', true],
+    ['[FOR HIRE] Unity programmer', '', 'I have been paid by many studios.', false],
+    ['3D artist', 'For Hire', '', false],
+    ['Pixel artist available for work', '', 'Paid only.', false],
+    ['Composer looking for a paid job', '', '', false],
+    ['Concept artist, paid commissions', '', 'Here is my portfolio.', false],
+    ['Looking for a programmer', '', 'It is not paid, but we share revenue.', false],
+    ['[Unpaid] Looking for a tester', '', '', false],
+    ['Join our team', '', 'We make games for fun.', false],
+  ])('%s (%s)', (title, flair, text, is) => expect(isHiring(title, flair, text)).toBe(is));
+
+  const post = (id: string, over = {}) => ({ type: 'post', id, title: '[HIRING] Unity programmer', author: 'reef_games', permalink: `/r/gameDevJobs/comments/${id}/x/`, selfText: 'A small game.', linkFlairText: 'HIRING', isStickied: false, createdAt: '2026-12-27T10:00:00.000Z', ...over });
+  test('turns a post into a job of whoever wrote it', () => {
+    const jobs = jobsOf([post('1'), post('2', { isStickied: true }), post('3', { author: '[deleted]' }), post('4', { selfText: 'On-site in Oslo.' }), { type: 'status', warning: 'Not available' }]);
+    expect(jobs).toEqual([
+      { id: '1', title: '[HIRING] Unity programmer', company: 'u/reef_games', url: 'https://www.reddit.com/r/gameDevJobs/comments/1/x/', place: '', remote: true, posted: '2026-12-27T10:00:00.000Z', text: 'A small game.', kind: 'games' },
+      expect.objectContaining({ id: '4', remote: false }),
+    ]);
+  });
+
+  const service = (over: Partial<DueService> = {}): DueService => ({ via: 'reddit', key: 'k'.repeat(30), limit: 1000, usedMonth: 0, usedToday: 0, today: '2026-12-01', searched: {}, pending: [], rules: RULES, fields: {}, ...over });
+  test('starts one search of both subreddits, with a cap on its cost, and collects it later', async () => {
+    const calls: { url: string; body: unknown }[] = [];
+    const answers: object[] = [{ data: { id: 'run1' } }, { data: { status: 'SUCCEEDED', defaultDatasetId: 'set1' } }, [post('1'), post('2', { title: '[FOR HIRE] Artist', linkFlairText: 'FOR HIRE' })]];
+    const world = { now: () => NOW, fetch: async (url: string, init: RequestInit) => (calls.push({ url, body: init.body && JSON.parse(init.body as string) }), Response.json(answers.shift())) };
+    const started = await readService(service(), world, LATER);
+    // A thousand over 31 days is 33 a day.
+    expect(calls).toEqual([{ url: 'https://api.apify.com/v2/acts/automation-lab~reddit-scraper/runs?maxTotalChargeUsd=0.0426&timeout=600', body: { urls: ['https://www.reddit.com/r/gameDevClassifieds/', 'https://www.reddit.com/r/gameDevJobs/'], sort: 'new', postedAfter: '2026-12-26T12:00:00.000Z', maxPostsPerSource: 16, includeComments: false } }]);
+    expect(started).toMatchObject({ used: 0, problem: null, pending: [{ name: 'posts', run: 'run1' }] });
+    // Every post is paid for, also the ones that aren't jobs.
+    expect(await readService(service({ pending: started.pending }), world, LATER)).toMatchObject({ used: 2, pending: [], misses: [], jobs: [{ company: 'u/reef_games', reach: 'open', alert: true }] });
+  });
+});
+
+describe('the database', () => {
+  const OWNER = '00000000-0000-0000-0000-00000000000a';
+  const FEEDS = ['gamejobs', 'remotegamejobs', 'workwithindies'];
+  let db: PGlite;
+  let key: string;
+  const next = async () => (await runAsService<{ got: (DueService & DueSite) | null }>(db, 'select public.discover_service($1) as got', [key]))[0]!.got;
+  const read = (seen: string[] | null) => runAsService(db, `select public.discover_service_read(key => $1, via => 'gamejobs', source => 'GameJobs.co', jobs => '[]', misses => '[]', used => 1, searched => '{"first": "2026-12-27T12:00:00Z"}', problem => null, seen => $2)`, [key, seen]);
+  beforeAll(async () => {
+    db = await freshDb();
+    await db.query(`insert into auth.users (id, email) values ($1, 'a@x.test')`, [OWNER]);
+    await db.query(`insert into public.portfolio_members (user_id, role, display_name) values ($1, 'owner', 'A')`, [OWNER]);
+    key = (await db.query<{ decrypted_secret: string }>(`select decrypted_secret from vault.decrypted_secrets where name = 'discover_key'`)).rows[0]!.decrypted_secret;
+  });
+  beforeEach(async () => {
+    await db.exec(`update public.job_search set rules = '${JSON.stringify(RULES)}', function_url = 'https://project.test/discover', is_on = true;
+      update public.job_services set is_on = false, seen = '{}', searched = '{}', busy_until = null;
+      update public.job_times set counted_from = now() - interval '2 days'`);
+  });
+
+  test('sites need no key, wait to be turned on, and are read every hour', async () => {
+    expect(await next()).toBeNull();
+    expect(await runAs(db, OWNER, 'update public.job_services set is_on = true where key_of is null returning via, has_key, monthly_limit')).toEqual(expect.arrayContaining(FEEDS.map((via) => ({ via, has_key: true, monthly_limit: null }))));
+    expect([(await next())!.via, (await next())!.via, (await next())!.via, await next()]).toEqual([...FEEDS, null]);
+  });
+  test('keeps what a feed had, and a read that failed leaves it', async () => {
+    await runAs(db, OWNER, `update public.job_services set is_on = true where via = 'gamejobs'`);
+    expect(await next()).toMatchObject({ via: 'gamejobs', key: null, limit: null, seen: [], searched: {} });
+    await read(['https://gamejobs.co/1']);
+    await read(null);
+    await db.exec(`update public.job_times set counted_from = now() - interval '2 days'`);
+    expect(await next()).toMatchObject({ seen: ['https://gamejobs.co/1'], searched: { first: '2026-12-27T12:00:00Z' } });
+  });
+  test('a paid one always has a limit, and both on Apify fit in what is free', async () => {
+    await expect(runAs(db, OWNER, `update public.job_services set monthly_limit = null where via = 'reddit'`)).rejects.toThrow('job_services_free');
+    await expect(runAs(db, OWNER, `select public.job_service_connect('gamejobs', 'some-key-aaaaaaaaaaaaaaa')`)).rejects.toThrow('no such service');
+    const limits = Object.fromEntries((await db.query<{ via: string; monthly_limit: number }>(`select via, monthly_limit from public.job_services where key_of = 'fantastic'`)).rows.map(({ via, monthly_limit }) => [via, monthly_limit]));
+    expect(limits.fantastic! * 0.005 + 62 * 0.01 + limits.reddit! * 0.00115 + 31 * 0.003).toBeLessThan(5);
+  });
+  test('Reddit uses the key of the Apify account', async () => {
+    await runAs(db, OWNER, `select public.job_service_connect('fantastic', 'some-key-aaaaaaaaaaaaaaa')`);
+    await runAs(db, OWNER, `update public.job_services set is_on = via = 'reddit'`);
+    expect(await next()).toMatchObject({ via: 'reddit', key: 'some-key-aaaaaaaaaaaaaaa', limit: 1000 });
+  });
+});

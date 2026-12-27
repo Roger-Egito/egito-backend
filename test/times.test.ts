@@ -39,7 +39,7 @@ beforeAll(async () => {
 beforeEach(async () => {
   await db.exec(`truncate public.jobs, public.job_boards, net.calls cascade;
     update public.job_search set rules = '${JSON.stringify(RULES)}', function_url = 'https://project.test/discover', is_on = true, quiet_from = null, quiet_to = null;
-    update public.job_services set has_key = true, is_on = true, used_month = 0, used_today = 0, pending = '[]', busy_until = null, read_at = null, error = null;
+    update public.job_services set has_key = true, is_on = via in ('theirstack', 'fantastic', 'bebity'), used_month = 0, used_today = 0, pending = '[]', busy_until = null, read_at = null, error = null;
     update public.job_times set counted_from = now(), asked_at = null, is_by_hand = false, result = null, result_at = null, last_run = null, first_run = case every_minutes when 1440 then time '09:00' end;
     update public.job_alerts set reads_linkedin = false;`);
 });
@@ -84,7 +84,7 @@ test('takes no time that breaks the rules', async () => {
   await expect(times('fantastic', '09:00', '10:00')).rejects.toThrow('once a day');
   await expect(times('nobody', null, null)).rejects.toThrow('no such source');
   // It names the ones in the way, and stays as it was.
-  await expect(quiet('21:00', '09:30')).rejects.toThrow('bebity, fantastic, theirstack');
+  await expect(quiet('21:00', '09:30')).rejects.toThrow('bebity, fantastic, reddit, theirstack');
   await expect(quiet('21:00', null)).rejects.toThrow('job_search_quiet');
   await expect(quiet('21:00', '21:00')).rejects.toThrow('job_search_quiet');
   expect(await one('select quiet_from, quiet_to from public.job_search')).toEqual({ quiet_from: '23:00:00', quiet_to: '06:00:00' });
@@ -165,7 +165,7 @@ test("LinkedIn's emails can be read by hand too", async () => {
 });
 test("Admins only see and change the studios' times, and Editors nothing", async () => {
   const seen = async (user: string) => (await runAs<{ via: string }>(db, user, 'select via from public.job_times order by via')).map(({ via }) => via);
-  expect([await seen(OWNER), await seen(ADMIN), await seen(EDITOR)]).toEqual([['bebity', 'fantastic', 'linkedin', 'studios', 'theirstack'], ['studios'], []]);
+  expect([await seen(OWNER), await seen(ADMIN), await seen(EDITOR)]).toEqual([['bebity', 'fantastic', 'gamejobs', 'linkedin', 'reddit', 'remotegamejobs', 'studios', 'theirstack', 'workwithindies'], ['studios'], []]);
   await db.exec(`insert into public.job_boards (system, slug, name) values ('lever', 'tidepool', 'Tidepool')`);
   await search('studios', ADMIN);
   for (const via of ['theirstack', 'linkedin', null]) await expect(search(via, ADMIN)).rejects.toThrow('Only the Owner');
