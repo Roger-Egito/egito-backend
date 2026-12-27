@@ -52,14 +52,17 @@ describe('the services', () => {
     expect(read).toMatchObject({ used: 2, problem: null, jobs: [{ title: 'Tester', company: 'Tidepool', url: 'https://tidepool.test/1', seenAt: 'https://uk.indeed.com/viewjob?jk=1', place: 'Coral City, Norway', reach: 'open', alert: true, people: [{ name: 'Ana Reef', url: 'https://www.linkedin.com/in/ana-reef', role: 'Producer' }] }], misses: [{ title: 'Artist', url: 'https://uk.indeed.com/viewjob?jk=2', reason: 'title' }] });
     expect(Object.keys(read.searched)).toHaveLength(4);
   });
-  test('Fantastic Jobs only looks for the titles, with a cap on what a run can cost', async () => {
-    const { calls, world } = service([fantastic(5)]);
+  test('Fantastic Jobs looks for games companies, in any language, with a cap on what a run can cost', async () => {
+    const { calls, world } = service([fantastic(5, { title: 'Producer' }), fantastic(6, { title: 'Producer', org_linkedin_industry: 'Jogos para computador' }), fantastic(7, { title: 'Producer', org_linkedin_industry: 'Banking' })]);
     const read = await readService(due({ via: 'fantastic', limit: 7500 }), world, LATER);
     expect(calls).toHaveLength(2);
     const home = calls.find(({ body }) => 'locationSearch' in body)!;
     expect(home.url).toBe('https://api.apify.com/v2/acts/fantastic-jobs~advanced-linkedin-job-search-api/run-sync-get-dataset-items?maxTotalChargeUsd=0.510');
-    expect(home.body).toEqual({ timeRange: '24h', limit: 100, descriptionType: 'text', locationSearch: ['Norway'], titleSearch: ['tester', 'game design:*'], titleExclusionSearch: ['artist:*'] });
-    expect(read.jobs).toMatchObject([{ company: 'Tidepool', url: 'https://www.linkedin.com/jobs/view/5', place: 'Oslo, Norway', pay: '10 to 20 NOK per hour', reach: 'open', people: [{ name: 'Ana Reef', url: 'https://www.linkedin.com/in/ana-reef', role: '' }] }]);
+    expect(home.body).toEqual({ timeRange: '24h', limit: 100, descriptionType: 'text', industryFilter: expect.arrayContaining(['Computer Games', 'Mobile Gaming Apps', 'Jogos para computador']), locationSearch: ['Norway'], titleExclusionSearch: ['artist:*', 'c++'] });
+    expect(calls.find((call) => call !== home)!.body).toMatchObject({ industryFilter: expect.any(Array), aiWorkArrangementFilter: ['Remote OK', 'Remote Solely'] });
+    expect(read).toMatchObject({ problem: null, misses: [{ url: 'https://www.linkedin.com/jobs/view/7', reason: 'title' }] });
+    expect(read.jobs[1]).toMatchObject({ url: 'https://www.linkedin.com/jobs/view/6' });
+    expect(read.jobs.slice(0, 1)).toMatchObject([{ company: 'Tidepool', url: 'https://www.linkedin.com/jobs/view/5', place: 'Oslo, Norway', pay: '10 to 20 NOK per hour', reach: 'open', people: [{ name: 'Ana Reef', url: 'https://www.linkedin.com/in/ana-reef', role: '' }] }]);
   });
   test('the LinkedIn Jobs Scraper starts its searches, and collects them later', async () => {
     const start = service({ data: { id: 'run1' } }, { data: { id: 'run2' } });
@@ -91,6 +94,8 @@ describe('the services', () => {
     expect(mixed.jobs.map(({ seenAt }) => seenAt)).toEqual(['https://www.linkedin.com/jobs/view/6', 'https://www.linkedin.com/jobs/view/7']);
     const wrong = await readService(due({ via: 'bebity', pending }), answer(Array.from({ length: 10 }, (_, n) => bebity(n, n < 4 ? {} : bank))), LATER);
     expect(wrong).toMatchObject({ used: 10, searched: { 'games home': pending[0]!.at }, problem: 'Only 4 of the 10 jobs in a search for games companies were at one' });
+    const quick = await readService(due({ via: 'fantastic', limit: 7500 }), service(Array.from({ length: 10 }, (_, n) => fantastic(n, n < 4 ? {} : { org_linkedin_industry: 'Banking' })), [fantastic(20)]).world, LATER);
+    expect(quick).toMatchObject({ used: 11, problem: 'Only 4 of the 10 jobs in a search for games companies were at one' });
   });
   test('a search that fails keeps what it found, and one that never ends is dropped', async () => {
     const at = (time: string) => due({ via: 'bebity', pending: [{ name: 'games home', run: 'run1', at: time }] });

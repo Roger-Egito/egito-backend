@@ -355,13 +355,14 @@ searches for games companies and for the titles of the filter, remote and in my 
 and what they give goes through the same filter:
 
 - **TheirStack** gets all four searches.
-- **LinkedIn Jobs Scraper** gets the games companies, because its jobs cost the least. LinkedIn
-  changes what its search takes, so each job's own industry decides if it's at one, and the panel warns
-  when most of a search isn't. Its searches can
+- **Fantastic Jobs** gets the games companies. It filters its own copy of LinkedIn's jobs, so it doesn't
+  depend on what LinkedIn's search takes.
+- **LinkedIn Jobs Scraper** gets them too, for less than a third of the price, but it needs LinkedIn's
+  own industry filter. LinkedIn was ignoring that on 2026-12-26, so keep it off. Its searches can
   take longer than `discover` may wait, so one run starts them and a later one collects them (`pending`).
-- **Fantastic Jobs** gets the titles, because it takes all of them in one search.
 
-The two on Apify share one key (`key_of`) and Apify's free $5 a month, so they don't get the same search.
+Each job's own industry decides if it's at a games company, and the panel warns when most of a search isn't.
+The two on Apify share one key (`key_of`) and Apify's free $5 a month, so only one should be on.
 
 Each one needs a free account **without a card**, so it can't charge, and its key in the panel's
 Services view. The key goes to Vault. A month's jobs are spread over its days, and each stops at the

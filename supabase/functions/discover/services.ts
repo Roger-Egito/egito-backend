@@ -1,7 +1,7 @@
 /**
  * Services that collect job posts from many sites and hand them over for a price, which here is only
- * what they give for free. TheirStack gets every search. The two on Apify share its credit, so each
- * gets the searches it's better at. No Deno APIs, like run.ts. Their formats come from their docs,
+ * what they give for free. TheirStack gets every search. The two on Apify share its credit, so they
+ * only get the games companies. No Deno APIs, like run.ts. Their formats come from their docs,
  * read on 2026-12-26:
  * https://theirstack.com/en/docs/api-reference/jobs/search_jobs_v1
  * https://apify.com/fantastic-jobs/advanced-linkedin-job-search-api
@@ -70,7 +70,36 @@ const DAY = 24 * 60 * 60 * 1000;
 const HOUR = 60 * 60 * 1000;
 const TIMEOUT = 50_000;
 const APIFY = 'https://api.apify.com/v2';
-const GAMES = ['Computer Games', 'Mobile Gaming Apps'];
+/**
+ * LinkedIn's industries for games companies. A company's is in the language of its own country, so they're
+ * in all of them, from https://huggingface.co/datasets/fantastic-jobs/linkedin-industry-list.
+ */
+const GAMES = [
+  ...['Computer Games', 'Mobile Gaming Apps'],
+  ...['Jogos para computador', 'Aplicativos de jogos para celular'],
+  ...['Videojuegos', 'Aplicaciones de juegos para dispositivos móviles'],
+  ...['Jeux vidéo', 'Applications mobiles de jeux'],
+  ...['Computerspiele', 'Gaming-Apps für Mobilgeräte'],
+  ...['Videogiochi', 'App di gioco per piattaforme mobili'],
+  ...['Computerspellen', 'Mobiele gaming-apps'],
+  ...['Datorspel', 'Spelappar för mobila enheter'],
+  ...['Computerspil', 'Spilapps til mobiltelefoner'],
+  ...['Dataspill', 'Mobilspillapper'],
+  ...['Gry komputerowe', 'Aplikacje mobilne dla graczy'],
+  ...['Počítačové hry', 'Mobilní herní aplikace'],
+  ...['Jocuri de computer', 'Aplicații de jocuri pentru mobil'],
+  ...['Bilgisayar Oyunları', 'Mobil Oyun Uygulamaları'],
+  ...['Компьютерные игры', 'Игровые приложения для мобильных устройств'],
+  ...['Комп’ютерні ігри', 'Мобільні ігрові програми'],
+  ...['コンピューターゲーム', 'モバイルゲームアプリ'],
+  ...['컴퓨터 게임', '모바일게임 앱'],
+  ...['电脑游戏', '手机游戏应用', '電腦遊戲'],
+  ...['ألعاب الكمبيوتر', 'تطبيقات ألعاب الجوال'],
+  ...['เกมคอมพิวเตอร์', 'แอพเกมมือถือ'],
+  ...['Game Komputer', 'Aplikasi Game Seluler'],
+  ...['Permainan Komputer'],
+  ...['Mga Computer Game', 'Mga Mobile Gaming App'],
+];
 /** The same, as LinkedIn numbers them. */
 const GAMES_CODES = [109, 3131];
 
@@ -128,7 +157,7 @@ export const SERVICES: Record<string, Service> = {
   },
   fantastic: {
     name: 'Fantastic Jobs',
-    finds: ['titles'],
+    finds: ['games'],
     least: 10,
     most: 100,
     ask(search, key) {
@@ -139,6 +168,7 @@ export const SERVICES: Record<string, Service> = {
         timeRange: '24h',
         limit: search.most,
         descriptionType: 'text',
+        ...(search.what === 'games' ? { industryFilter: GAMES } : {}),
         ...(search.where === 'home' ? { locationSearch: [search.home.name] } : { aiWorkArrangementFilter: ['Remote OK', 'Remote Solely'] }),
         ...some('titleSearch', titles.map(prefix)),
         ...some('titleExclusionSearch', not.map(prefix)),
@@ -225,6 +255,12 @@ export function leftToday({ limit, usedMonth, usedToday, today }: Pick<DueServic
   return Math.max(0, Math.min(limit - usedMonth, share - usedToday));
 }
 
+/** What's wrong with a search for games companies that gave others, since a site can stop taking the filter. */
+function strayed(jobs: CompanyJob[]): string | null {
+  const games = jobs.filter(({ kind }) => kind === 'games').length;
+  return jobs.length >= 10 && games < jobs.length / 2 ? `Only ${games} of the ${jobs.length} jobs in a search for games companies were at one` : null;
+}
+
 function problemOf(service: Service, status: number, text: string): string {
   if (status === 401) return `${service.name} doesn't take the key`;
   if (status === 402) return `${service.name} has no free jobs left until its next month`;
@@ -261,9 +297,8 @@ async function collect(service: Service, { pending, key }: DueService, world: Pi
       got.used += found.length;
       const jobs = service.read(found);
       got.jobs.push(...jobs);
-      const games = jobs.filter(({ kind }) => kind === 'games').length;
       if (run.status === 'SUCCEEDED') got.searched[search.name] = search.at;
-      if (jobs.length >= 10 && games < jobs.length / 2) got.problem = `Only ${games} of the ${jobs.length} jobs in a search for games companies were at one`;
+      got.problem = strayed(jobs) ?? got.problem;
       if (run.status !== 'SUCCEEDED') got.problem = `${service.name}'s search ended with ${run.status}`;
     } catch (problem) {
       got.problem = (problem as Error).message;
@@ -300,6 +335,7 @@ export async function readService(due: DueService, world: Pick<World, 'fetch' | 
   const turns = [...all.slice(first), ...all.slice(0, first)];
   // What the ones that were only started may still give.
   let started = 0;
+  let stray: string | null = null;
   for (const [turn, { what, where }] of turns.entries()) {
     const left = leftToday({ ...due, usedMonth: due.usedMonth + used, usedToday: due.usedToday + used }) - started;
     if (left < service.least && turn === 0) note = due.limit - due.usedMonth < service.least ? "This month's jobs are used up" : "Today's share is used up, and starts again at midnight";
@@ -322,9 +358,10 @@ export async function readService(due: DueService, world: Pick<World, 'fetch' | 
       used += jobs.length;
       searched[name] = now.toISOString();
       keep(jobs);
+      if (what === 'games') stray ??= strayed(jobs);
     } catch (problem) {
       return end(`${service.name} didn't answer as expected: ${(problem as Error).message}`);
     }
   }
-  return end(null);
+  return end(stray);
 }
