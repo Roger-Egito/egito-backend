@@ -29,7 +29,7 @@ in the other.
 | `supabase/migrations/*_job_proposals.sql` | What Claude wants to change about a job, which waits in Changes until a person approves it |
 | `supabase/migrations/*_job_discovery.sql` | The job boards to read, what counts as a match, and the schedule that starts the reading |
 | `supabase/migrations/*_job_alerts.sql` | Who gets an email about new jobs, and what goes in the next one |
-| `supabase/migrations/*_job_rater.sql` | When Claude rates the new jobs by itself, and that only 4 and 5 stars go out by email |
+| `supabase/migrations/*_job_rater*.sql` | When Claude rates the new jobs by itself, and that only 4 and 5 stars go out by email |
 | `supabase/migrations/*_linkedin_alerts.sql` | When LinkedIn's own alert emails are read, and what came of it |
 | `supabase/migrations/*_job_sources.sql` | Every source that had each job, the jobs that didn't match, and the services that sell job posts |
 | `supabase/migrations/*_job_dates.sql` | When each job was posted and last edited |
@@ -324,10 +324,11 @@ isn't one of the steps. A change only counts for the runs after it, so it never 
 #### Stars for them
 
 When there are jobs without stars, `discover` starts a cloud task of the Owner's Claude account that rates
-them through the career connector (`discover_rater`, `rater.ts`). It starts once an hour at most, never in the
-quiet time or while the search is paused, and uses that account's plan. A run that couldn't rate some jobs is
-only repeated for them when a new job comes, or after a day. If it doesn't start, the panel says why and the next
-try is in 10 minutes. The stars wait for a yes on the Changes page, like any others from Claude.
+them through the career connector (`discover_rater`, `rater.ts`). It only starts 10 minutes
+past the hour (`job_is_rating_time`), after the searches of the full hour, never in the quiet time or while the
+search is paused, and uses that account's plan. A run that couldn't rate some jobs is only repeated for them
+when a new job comes, or after a day. If it doesn't start, the panel says why and the next try is 10 past the
+next hour. The stars wait for a yes on the Changes page, like any others from Claude.
 
 To set it up on [claude.ai/code/routines](https://claude.ai/code/routines):
 
