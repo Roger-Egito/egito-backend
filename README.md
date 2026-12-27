@@ -29,6 +29,7 @@ in the other.
 | `supabase/migrations/*_job_proposals.sql` | What Claude wants to change about a job, which waits in Changes until a person approves it |
 | `supabase/migrations/*_job_discovery.sql` | The job boards to read, what counts as a match, and the schedule that starts the reading |
 | `supabase/migrations/*_job_alerts.sql` | Who gets an email about new jobs, and what goes in the next one |
+| `supabase/migrations/*_job_rater.sql` | When Claude rates the new jobs by itself, and that only 4 and 5 stars go out by email |
 | `supabase/migrations/*_linkedin_alerts.sql` | When LinkedIn's own alert emails are read, and what came of it |
 | `supabase/migrations/*_job_sources.sql` | Every source that had each job, the jobs that didn't match, and the services that sell job posts |
 | `supabase/migrations/*_job_dates.sql` | When each job was posted and last edited |
@@ -37,7 +38,7 @@ in the other.
 | `supabase/functions/portfolio` | The portfolio panel's Edge Function: reads the site, commits to `draft`, publishes |
 | `supabase/functions/wander-sheets` | Reads and writes Wander Data for Wander's Editor, so no Google token reaches the browser |
 | `supabase/functions/career` | The connector that gives Claude my career context, an MCP server over the tables of `*_context.sql` |
-| `supabase/functions/discover` | Reads studios' public job boards, job sites and services, and saves the new jobs that match, then emails them |
+| `supabase/functions/discover` | Reads studios' public job boards, job sites and services, saves the new jobs that match, starts Claude's rating of them and emails the best ones |
 | `alert-mail` | The script that sends those emails and hands over LinkedIn's alerts, to paste into a Google account |
 | `supabase/config.toml` | Supabase CLI settings |
 | `test` | Every migration run on PGlite (Postgres in Node) as the roles the apps use, plus the Edge Function's tests |
@@ -236,6 +237,10 @@ one chat has a job at a time. Each save names the numbers, links and project nam
 main CVs or the career context (`facts.ts`). The drafts are on
 the job's page.
 
+For a job on Greenhouse, `form.ts` gives Claude the form's own questions, in its order and with their options,
+so each answer can be copied into its field. `job_facts.board` finds the form of a studio that shows its jobs on
+its own site, and `job_search.details` keeps what every form asks for.
+
 Adding a job, moving it to another status, its fit, and its drafts being ready are only proposals
 (`job_proposals`). The panel shows them right away, marked as waiting, and `jobs` changes once a person
 approves it in Changes. `rate_jobs` proposes the fit of many jobs at once, from the posts `unrated_jobs`
@@ -284,8 +289,7 @@ one is due, so each run only takes some of them:
    where the board can say so.
 3. **Filters** the new jobs without AI (`filter.ts`): a title I'd take, whether it can be done from where I
    live, and what to warn about.
-4. **Saves** the matches (`discover_save`) and queues the good ones for an alert (`jobs.alert_at`). A board's first
-   read never alerts.
+4. **Saves** the matches (`discover_save`).
 5. **Notes** the ones that didn't match, without their text, and why (`job_misses`). They're there to see
    whether the filter is too strict, and the panel can keep one anyway. A row takes about 435 bytes.
 
@@ -317,11 +321,30 @@ are Brazil's (`job_local`), and so is the day a service's share is counted by.
 `job_set_times` and `job_set_quiet` refuse a first or last run inside the quiet time, and a last run that
 isn't one of the steps. A change only counts for the runs after it, so it never starts one.
 
+#### Stars for them
+
+When there are jobs without stars, `discover` starts a cloud task of the Owner's Claude account that rates
+them through the career connector (`discover_rater`, `rater.ts`). It starts once an hour at most, never in the
+quiet time or while the search is paused, and uses that account's plan. A run that couldn't rate some jobs is
+only repeated for them when a new job comes, or after a day. If it doesn't start, the panel says why and the next
+try is in 10 minutes. The stars wait for a yes on the Changes page, like any others from Claude.
+
+To set it up on [claude.ai/code/routines](https://claude.ai/code/routines):
+
+1. Make a task that rates the jobs of `unrated_jobs` with `rate_jobs`, and give it only the career connector,
+   since it reads posts from strangers.
+2. Edit it, add an API trigger and generate its token, which is shown once. The task has to be on.
+3. In the panel, Jobs, Alerts: connect it with its address and the token. The token is kept in Vault.
+
+The API that starts a task is [experimental](https://platform.claude.com/docs/en/api/claude-code/routines-fire),
+so it can change.
+
 #### Emails about them
 
-At the end of each run, the jobs waiting for an alert go out in one email (`discover_alert`, `alerts.ts`),
-40 at most. A Google account sends it, through a small script, because a free Edge Function can't
-send email by itself. If it fails, the panel says why and the next try is in 10 minutes. An answer that got lost
+A new job that gets 4 or 5 stars goes out by email, also before anyone says yes to them (`jobs.alert_at`).
+Claude rates in batches, so the email waits until 10 minutes went by without a new one (`discover_alert`,
+`alerts.ts`), and has 40 jobs at most. A Google account sends it, through a small script, because a free
+Edge Function can't send email by itself. If it fails, the panel says why and the next try is in 10 minutes. An answer that got lost
 on the way counts as a failure too, so an email can come twice, but none goes missing.
 
 To set up the account, signed in to it:
@@ -384,9 +407,19 @@ hand, and nothing here sends anything.
 Remote Game Jobs, Work With Indies and GameJobs.co have a public feed, which `discover` reads every hour
 (`sites.ts`). They're rows of `job_services` with no key and no limit, and they start off. Only the jobs that
 the feed didn't have last time (`seen`) are looked at, and a job's page is only opened when its title is one to
-look for, up to 25 in a run and one a second. A refusal stops the run. The first read alerts nobody.
+look for, up to 25 in a run and one a second. A refusal stops the run.
 
 Work With Indies' terms forbid crawling, so only its feed is read, and its jobs say that the post wasn't.
+
+#### Games Jobs Index
+
+`gamesindex.ts` reads the one file that has every open job at the studios it follows. Its owner agreed to one
+read a day at a random time, so `job_times.window_minutes` gives it a window instead of a time, and
+`job_moment` picks the moment of each day in it. A day's moment never changes, and a day that had a read is
+over, even when the read failed. "Search now" leaves it out.
+
+The first read goes through the whole file, and the next ones only through what the Index added since
+(`searched.until`). The file only has the start of each post, so a job that depends on the rest says so.
 
 #### Following the applications
 

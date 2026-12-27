@@ -8,23 +8,28 @@ import { type Alert, type AlertJob, mailOf, sendAlert } from '../supabase/functi
 import { freshDb, runAs, runAsService } from './db.ts';
 import { google, KEY, SCRIPT } from './google.ts';
 
-const job = (over: Partial<AlertJob> = {}): AlertJob => ({ id: '1', url: 'https://jobs.test/1?a=1&b=2', title: 'Tester', company: 'Tidepool', place: 'Coral City', pay: '', reach: 'open', why: "It's in Coral City", warnings: [], ...over });
+const job = (over: Partial<AlertJob> = {}): AlertJob => ({ id: '1', url: 'https://jobs.test/1?a=1&b=2', title: 'Tester', company: 'Tidepool', place: 'Coral City', pay: '', fit: 4, notes: '', isWaiting: false, reach: 'open', why: "It's in Coral City", warnings: [], ...over });
 const alert = (over: Partial<Alert> = {}): Alert => ({ url: SCRIPT, key: KEY, to: ['a@x.test', 'b@x.test'], isTest: false, jobs: [job()], ...over });
 
 describe('the email', () => {
   test('has one job in its subject, and what matters about it inside', () => {
-    const { subject, text } = mailOf(alert({ jobs: [job({ pay: '10 pearls', warnings: ['Asks for 3 years of experience'] })] }));
-    expect(subject).toBe('Tester at Tidepool');
-    expect(text).toBe("Tester at Tidepool\nCoral City · 10 pearls\nPossible from Brazil: It's in Coral City\n⚠ Asks for 3 years of experience\nhttps://jobs.test/1?a=1&b=2");
+    const { subject, text } = mailOf(alert({ jobs: [job({ pay: '10 pearls', fit: 5, notes: 'All of it.', warnings: ['Asks for 3 years of experience'] })] }));
+    expect(subject).toBe('★★★★★ Tester at Tidepool');
+    expect(text).toBe("★★★★★ Tester at Tidepool\nCoral City · 10 pearls\nAll of it.\nPossible from Brazil: It's in Coral City\n⚠ Asks for 3 years of experience\nhttps://jobs.test/1?a=1&b=2");
+  });
+  test('says that the stars wait for a yes, when some do', () => {
+    const { text, html } = mailOf(alert({ jobs: [job(), job({ isWaiting: true })] }));
+    for (const one of [text, html]) expect(one).toMatch(/The stars are what Claude suggests, and wait for a yes on the Changes page\.(<\/p>)?$/);
+    expect(mailOf(alert()).text).not.toContain('Claude');
   });
   test('counts several jobs and names some of the companies', () => {
     const at = (company: string) => job({ company });
-    expect(mailOf(alert({ jobs: ['A', 'A', 'B'].map(at) })).subject).toBe('3 new jobs: A, B');
-    expect(mailOf(alert({ jobs: ['A', 'B', 'C', 'D', 'E'].map(at) })).subject).toBe('5 new jobs: A, B, C and 2 more');
+    expect(mailOf(alert({ jobs: ['A', 'A', 'B'].map(at) })).subject).toBe('3 good jobs: A, B');
+    expect(mailOf(alert({ jobs: ['A', 'B', 'C', 'D', 'E'].map(at) })).subject).toBe('5 good jobs: A, B, C and 2 more');
   });
   test("shows a stranger's text as text", () => {
-    const { subject, html } = mailOf(alert({ jobs: [job({ title: 'Tester\r\n<img src=x>', url: 'https://jobs.test/"><b>', why: '<script>' })] }));
-    expect(subject).toBe('Tester <img src=x> at Tidepool');
+    const { subject, html } = mailOf(alert({ jobs: [job({ title: 'Tester\r\n<img src=x>', url: 'https://jobs.test/"><b>', why: '<script>', notes: '<script>' })] }));
+    expect(subject).toBe('★★★★ Tester <img src=x> at Tidepool');
     expect(html).not.toMatch(/<img|<b>|<script/);
   });
 });
@@ -33,7 +38,7 @@ describe('the script', () => {
   test('sends one email to everyone', async () => {
     const { sent, fetch } = google();
     await sendAlert(alert(), { fetch });
-    expect(sent).toMatchObject([{ to: 'a@x.test,b@x.test', subject: 'Tester at Tidepool', name: 'Job alerts' }]);
+    expect(sent).toMatchObject([{ to: 'a@x.test,b@x.test', subject: '★★★★ Tester at Tidepool', name: 'Job alerts' }]);
   });
   test('sends nothing without its key, or before it has one', async () => {
     for (const [own, given] of [[KEY, 'cd'.repeat(32)], [KEY, null], [null, null], [null, undefined]] as const) {
@@ -66,7 +71,7 @@ describe('the database', () => {
   const one = async <T>(sql: string, params: unknown[] = []) => (await db.query<T>(sql, params)).rows[0]!;
   const next = async () => (await runAsService<{ got: Alert | null }>(db, 'select public.discover_alert($1) as got', [key]))[0]!.got;
   const done = (sent: Alert, problem: string | null = null) => runAsService(db, 'select public.discover_alerted($1, $2, $3)', [key, sent.jobs.map(({ id }) => id), problem]);
-  const queue = (many: number) => db.query(`insert into public.jobs (lane, company, title, url, reach, alert_at) select 'board', 'Tidepool', 'Tester ' || n, 'https://jobs.test/' || n, 'open', now() from generate_series(1, $1::int) n`, [many]);
+  const queue = (many: number) => db.query(`insert into public.jobs (lane, company, title, url, reach, fit, alert_at) select 'board', 'Tidepool', 'Tester ' || n, 'https://jobs.test/' || n, 'open', 4, now() - interval '10 minutes' from generate_series(1, $1::int) n`, [many]);
   const calls = async () => (await one<{ n: number }>('select count(*)::int as n from net.calls')).n;
 
   beforeAll(async () => {

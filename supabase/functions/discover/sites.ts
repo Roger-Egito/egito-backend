@@ -36,7 +36,7 @@ const PAGES = 25;
 const OLD = 45 * 24 * 60 * 60 * 1000;
 /** A job for anyone can list every country there is, and there are about 250. */
 const EVERYWHERE = 150;
-const HEADERS = { 'User-Agent': 'Mozilla/5.0 (compatible; job-reader/1.0)' };
+export const HEADERS = { 'User-Agent': 'Mozilla/5.0 (compatible; job-reader/1.0)' };
 
 /** Short names of regions, which the filter only knows in full. */
 const REGIONS: Record<string, string> = { NA: 'North America', SA: 'South America', LATAM: 'Latin America', EU: 'Europe' };
@@ -98,7 +98,7 @@ export const SITES: Record<string, Site> = {
 export async function readSite(due: DueSite, world: World, until: number): Promise<ServiceRead> {
   const site = SITES[due.via]!;
   const now = new Date(world.now()).toISOString();
-  // From before I followed it, only what I can clearly take, and never as an alert.
+  // From before I followed it, only what I can clearly take.
   const first = due.searched.first ?? now;
   const isBefore = ({ posted }: Pick<CompanyJob, 'posted'>) => !!posted && Date.parse(posted) < Date.parse(first);
   let problem: string | null = null;
@@ -160,8 +160,7 @@ export async function readSite(due: DueSite, world: World, until: number): Promi
     sorted.misses.push(...misses);
     for (const one of jobs) {
       if (site.isVague && !one.isRemote) Object.assign(one, { isRemote: undefined }, one.reach === 'ask' ? { why: `Listed in ${one.place}, and the feed doesn't say if it's remote` } : {});
-      if (!isBefore(job)) sorted.jobs.push(one);
-      else if (one.reach !== 'ask') sorted.jobs.push({ ...one, alert: false });
+      if (!isBefore(job) || one.reach !== 'ask') sorted.jobs.push(one);
       else sorted.misses.push({ company: one.company, title: one.title, url: job.id, place: one.place, posted: one.posted, edited: one.edited, reason: 'place', why: one.why });
     }
   }

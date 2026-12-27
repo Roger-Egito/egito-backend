@@ -13,7 +13,8 @@ export interface CompanyJob extends Listed {
   people?: { name: string; url: string; role: string }[];
 }
 export interface Sorted {
-  jobs: (FoundJob & Pick<CompanyJob, 'company' | 'seenAt' | 'people'>)[];
+  /** Whether it's remote is left out when the source doesn't say. */
+  jobs: (Omit<FoundJob, 'isRemote'> & Partial<Pick<FoundJob, 'isRemote'>> & Pick<CompanyJob, 'company' | 'seenAt' | 'people'>)[];
   misses: (MissedJob & Pick<CompanyJob, 'company'>)[];
 }
 
@@ -24,7 +25,7 @@ export function sortJobs(found: CompanyJob[], { rules, fields }: { rules: Rules;
     const { company, title, url, place, posted, edited, pay, text = '', seenAt, people } = job;
     const verdict = judge(job, fields[company.trim().toLowerCase()] ?? job.kind ?? 'other', rules);
     if ('reason' in verdict) sorted.misses.push({ company, title, url: seenAt ?? url, place, posted, edited, ...verdict });
-    else sorted.jobs.push({ company, title, url, place, posted, edited, pay, text, seenAt, people, reach: verdict.reach, why: verdict.why, isRemote: verdict.isRemote, warnings: [...verdict.warnings, ...warned], alert: verdict.ping });
+    else sorted.jobs.push({ company, title, url, place, posted, edited, pay, text, seenAt, people, reach: verdict.reach, why: verdict.why, isRemote: verdict.isRemote, warnings: [...verdict.warnings, ...warned] });
   }
   return sorted;
 }

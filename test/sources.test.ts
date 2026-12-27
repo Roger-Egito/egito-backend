@@ -49,7 +49,7 @@ describe('the services', () => {
     expect(games).toMatchObject({ url: 'https://api.theirstack.com/v1/jobs/search', auth: `Bearer ${'k'.repeat(30)}` });
     expect(games.body).toEqual({ discovered_at_gte: '2026-12-26T09:00:00', limit: 25, industry_id_or: [109, 3131], workplace_types_or: ['remote'], job_title_pattern_not: ['\\bartist', '\\bc\\+\\+\\b'] });
     expect(calls.find(({ body }) => 'job_title_pattern_or' in body && 'job_country_code_or' in body)!.body).toEqual({ discovered_at_gte: '2026-12-25T12:00:00', limit: 25, job_country_code_or: ['NO'], job_title_pattern_or: ['\\btester\\b', '\\bgame design'], job_title_pattern_not: ['\\bartist'] });
-    expect(read).toMatchObject({ used: 2, problem: null, jobs: [{ title: 'Tester', company: 'Tidepool', url: 'https://tidepool.test/1', seenAt: 'https://uk.indeed.com/viewjob?jk=1', place: 'Coral City, Norway', reach: 'open', alert: true, people: [{ name: 'Ana Reef', url: 'https://www.linkedin.com/in/ana-reef', role: 'Producer' }] }], misses: [{ title: 'Artist', url: 'https://uk.indeed.com/viewjob?jk=2', reason: 'title' }] });
+    expect(read).toMatchObject({ used: 2, problem: null, jobs: [{ title: 'Tester', company: 'Tidepool', url: 'https://tidepool.test/1', seenAt: 'https://uk.indeed.com/viewjob?jk=1', place: 'Coral City, Norway', reach: 'open', people: [{ name: 'Ana Reef', url: 'https://www.linkedin.com/in/ana-reef', role: 'Producer' }] }], misses: [{ title: 'Artist', url: 'https://uk.indeed.com/viewjob?jk=2', reason: 'title' }] });
     expect(Object.keys(read.searched)).toHaveLength(4);
   });
   test('Fantastic Jobs looks for games companies, in any language, with a cap on what a run can cost', async () => {
@@ -153,7 +153,7 @@ describe('the database', () => {
   let key: string;
   const one = async <T>(sql: string, params: unknown[] = []) => (await db.query<T>(sql, params)).rows[0]!;
   const facts = (user = OWNER) => runAs<{ id: string; title: string; finds: { via: string; url: string }[]; rejected_by: string | null; status: string; is_applied: boolean; applied_by: string | null }>(db, user, 'select * from public.job_facts order by title');
-  const job = (over = {}) => ({ company: 'Tidepool', title: 'Tester', url: 'https://tidepool.test/1', place: 'Norway', text: '', reach: 'open', why: '', warnings: [], alert: false, ...over });
+  const job = (over = {}) => ({ company: 'Tidepool', title: 'Tester', url: 'https://tidepool.test/1', place: 'Norway', text: '', reach: 'open', why: '', warnings: [], ...over });
   const missed = (over = {}) => ({ company: 'Tidepool', title: 'Artist', url: 'https://tidepool.test/9', place: 'Oslo', reason: 'title', why: 'x', ...over });
   const read = async (via: string, jobs: object[], misses: object[] = [], used = jobs.length, problem: string | null = null, searched = {}, pending: object[] = []) =>
     (await runAsService<{ n: number }>(db, 'select public.discover_service_read($1, $2, $3, $4, $5, $6, $7, $8, $9) as n', [key, via, via, JSON.stringify(jobs), JSON.stringify(misses), used, JSON.stringify(searched), problem, JSON.stringify(pending)]))[0]!.n;

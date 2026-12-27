@@ -24,9 +24,9 @@ export interface Rules {
   core: string[];
   /** Words of titles that say it's for someone with more experience, which is only a warning. */
   senior: string[];
-  /** The same, and too far to be told about right away. */
+  /** The same, for much more experience, so a serious one. */
   high: string[];
-  /** Asking for more years than this is too far as well. */
+  /** Asking for more years than this is a serious one as well. */
   years: number;
 }
 
@@ -45,8 +45,6 @@ export interface Verdict {
   isRemote: boolean;
   isCore: boolean;
   warnings: Obstacle[];
-  /** Whether to tell me right away. */
-  ping: boolean;
 }
 /** Why a job isn't worth keeping: its title, that it doesn't say I can take it, or that it says I can't. */
 export interface Miss {
@@ -56,12 +54,12 @@ export interface Miss {
 
 const fold = (text: string) => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
 const escaped = (word: string) => fold(word).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-const made = new Map<string, RegExp>();
+/** By the list itself, since the rules stay the same for a whole run. */
+const made = new WeakMap<string[], RegExp>();
 /** Finds any of the words, whole. A word that ends in * can go on, like "design*". */
 function anyOf(words: string[]): RegExp {
-  const key = words.join('|');
-  if (!made.has(key)) made.set(key, words.length ? new RegExp(`(?<![\\p{L}\\p{N}])(?:${words.map((word) => (word.endsWith('*') ? `${escaped(word.slice(0, -1))}[\\p{L}]*` : escaped(word))).join('|')})(?![\\p{L}\\p{N}])`, 'u') : /(?!)/);
-  return made.get(key)!;
+  if (!made.has(words)) made.set(words, words.length ? new RegExp(`(?<![\\p{L}\\p{N}])(?:${words.map((word) => (word.endsWith('*') ? `${escaped(word.slice(0, -1))}[\\p{L}]*` : escaped(word))).join('|')})(?![\\p{L}\\p{N}])`, 'u') : /(?!)/);
+  return made.get(words)!;
 }
 /** Its sentences and bullets. The periods in "U.S." don't end one. */
 const sentences = (text: string) => text.split(/\n|(?<=[\p{Ll}\d)"'\u2019][.!?])\s+/u);
@@ -167,5 +165,5 @@ export function judge(job: Listed, kind: string, rules: Rules): Verdict | Miss {
     ...(years > 2 ? [{ text: `Asks for ${years} years of experience`, level: years > rules.years ? 'high' as const : 'medium' as const }] : []),
     ...(spoken ? [{ text: `Asks for ${spoken[0]!.toUpperCase()}${spoken.slice(1)}`, level: 'high' as const }] : []),
   ];
-  return { reach, why, isRemote, isCore, warnings, ping: (reach === 'open' || reach === 'helps') && !isHigh && years <= rules.years && !spoken };
+  return { reach, why, isRemote, isCore, warnings };
 }

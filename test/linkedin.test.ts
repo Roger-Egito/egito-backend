@@ -67,7 +67,7 @@ describe('reading the inbox', () => {
   test('filters by the kind of company, and says that the post was not read', async () => {
     const body = [['Level Designer', 'Tidepool', 1], ['Level Designer', 'A Bank', 2], ['Game Artist', 'A Bank', 3], ['Game Director', 'A Bank', 4], ['Tester', 'A Bank', 5]].map(([title, company, id]) => `${title}\n${company}\nAtlantis\n${link(Number(id))}\n`).join('\n') + `\nTester\nFar Away\nNorway (Remote)\n${link(6)}`;
     const { jobs } = await readInbox(inbox({ fields: { tidepool: 'games' } }), { fetch: google({ mails: [mail(body)] }).fetch });
-    expect(jobs.map(({ title, company, alert }) => [title, company, alert])).toEqual([['Level Designer', 'Tidepool', true], ['Game Director', 'A Bank', false], ['Tester', 'A Bank', true]]);
+    expect(jobs.map(({ title, company }) => [title, company])).toEqual([['Level Designer', 'Tidepool'], ['Game Director', 'A Bank'], ['Tester', 'A Bank']]);
     expect(jobs[0]).toMatchObject({ reach: 'open', warnings: [{ text: "Only LinkedIn's title and place were checked, not the post", level: 'low' }] });
   });
   test('says so when the emails look different now', async () => {
@@ -84,7 +84,7 @@ describe('the database', () => {
   const one = async <T>(sql: string, params: unknown[] = []) => (await db.query<T>(sql, params)).rows[0]!;
   const next = async () => (await runAsService<{ got: Inbox | null }>(db, 'select public.discover_inbox($1) as got', [key]))[0]!.got;
   const done = async (jobs: Partial<MailJob>[], unread = 0, problem: string | null = null) => (await runAsService<{ n: number }>(db, 'select public.discover_inbox_read($1, $2, $3, $4, $5) as n', [key, JSON.stringify(jobs), '[]', unread, problem]))[0]!.n;
-  const job = (over: Partial<MailJob> = {}): Partial<MailJob> => ({ company: 'Tidepool', title: 'Tester', url: 'https://www.linkedin.com/jobs/view/1', place: 'Atlantis', text: '', reach: 'open', why: "It's in Atlantis", warnings: [{ text: 'x', level: 'low' }], alert: true, ...over });
+  const job = (over: Partial<MailJob> = {}): Partial<MailJob> => ({ company: 'Tidepool', title: 'Tester', url: 'https://www.linkedin.com/jobs/view/1', place: 'Atlantis', text: '', reach: 'open', why: "It's in Atlantis", warnings: [{ text: 'x', level: 'low' }], ...over });
 
   beforeAll(async () => {
     db = await freshDb();
@@ -124,7 +124,7 @@ describe('the database', () => {
   test('saves a job once, also when its studio is followed', async () => {
     expect(await done([job(), job({ url: 'https://www.linkedin.com/jobs/view/2', company: 'A Bank' }), job({ url: 'https://www.linkedin.com/jobs/view/3', company: 'tidepool ' })])).toBe(2);
     expect(await done([job()])).toBe(0);
-    expect(await one(`select lane, source, status, blockers, alert_at is not null as alerts from public.jobs where company = 'A Bank'`)).toEqual({ lane: 'email', source: 'LinkedIn', status: 'new', blockers: [{ text: 'x', level: 'low' }], alerts: true });
+    expect(await one(`select lane, source, status, blockers from public.jobs where company = 'A Bank'`)).toEqual({ lane: 'email', source: 'LinkedIn', status: 'new', blockers: [{ text: 'x', level: 'low' }] });
   });
   test('open panels hear of a problem, and not of each reading', async () => {
     await db.exec('delete from realtime.messages');

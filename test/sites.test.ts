@@ -5,6 +5,7 @@
 import type { PGlite } from '@electric-sql/pglite';
 import { beforeAll, beforeEach, describe, expect, test } from 'vitest';
 import type { Rules } from '../supabase/functions/discover/filter.ts';
+import { readIndex } from '../supabase/functions/discover/gamesindex.ts';
 import { isHiring, jobsOf } from '../supabase/functions/discover/reddit.ts';
 import { type DueService, readService } from '../supabase/functions/discover/services.ts';
 import { type DueSite, readSite } from '../supabase/functions/discover/sites.ts';
@@ -51,7 +52,7 @@ describe('Remote Game Jobs', () => {
     const read = await readSite(due('remotegamejobs'), world, LATER);
     expect(asked).toEqual([FEED, url('1')]);
     expect(read).toMatchObject({ used: 2, problem: null, seen: [url('1'), url('2')], misses: [{ title: '3D Artist', company: 'Tidepool & Co', url: url('2'), reason: 'title' }] });
-    expect(read.jobs).toMatchObject([{ title: 'Tester', company: 'Tidepool & Co', url: url('1'), place: 'Sweden, Norway', pay: '10 to 20 USD per hour', text: 'We make games.\nBe kind.', posted: '2026-12-26T10:00:00.000Z', isRemote: true, reach: 'open', alert: true }]);
+    expect(read.jobs).toMatchObject([{ title: 'Tester', company: 'Tidepool & Co', url: url('1'), place: 'Sweden, Norway', pay: '10 to 20 USD per hour', text: 'We make games.\nBe kind.', posted: '2026-12-26T10:00:00.000Z', isRemote: true, reach: 'open' }]);
   });
   test('a job for every country there is says so in a word', async () => {
     const { world } = web({ [FEED]: rss(item('1', 'Tester')), [url('1')]: page({ applicantLocationRequirements: Array.from({ length: 240 }, (_, n) => ({ name: `Country ${n}` })) }) });
@@ -62,11 +63,11 @@ describe('Remote Game Jobs', () => {
     expect(await readSite(due('remotegamejobs', { seen: [url('1'), url('gone')] }), world, LATER)).toMatchObject({ used: 0, jobs: [], misses: [], seen: [url('1')] });
     expect(asked).toEqual([FEED]);
   });
-  test('the first read alerts nobody, and only keeps what I can clearly take', async () => {
+  test('the first read only keeps what I can clearly take', async () => {
     const { asked, world } = web({ [FEED]: rss(item('1', 'Tester'), item('2', 'Designer'), item('3', 'Tester', 'Sun, 01 Nov 2026 10:00:00 +0000')), [url('1')]: page(), [url('2')]: page({ applicantLocationRequirements: { name: 'Canada' } }) });
     const read = await readSite(due('remotegamejobs', { searched: {} }), world, LATER);
     expect(asked).toEqual([FEED, url('1'), url('2')]);
-    expect(read).toMatchObject({ jobs: [{ title: 'Tester', alert: false }], misses: [{ title: 'Designer', url: url('2'), reason: 'place', why: 'Remote, but listed in Canada' }], searched: { first: '2026-12-27T12:00:00.000Z' } });
+    expect(read).toMatchObject({ jobs: [{ title: 'Tester' }], misses: [{ title: 'Designer', url: url('2'), reason: 'place', why: 'Remote, but listed in Canada' }], searched: { first: '2026-12-27T12:00:00.000Z' } });
     expect(read.seen).toHaveLength(3);
     // Later on, a job like the second one is kept to look at.
     expect((await readSite(due('remotegamejobs', { seen: [url('1')] }), world, LATER)).jobs).toMatchObject([{ title: 'Designer', reach: 'ask' }]);
@@ -179,7 +180,44 @@ describe('Reddit', () => {
     expect(calls).toEqual([{ url: 'https://api.apify.com/v2/acts/automation-lab~reddit-scraper/runs?maxTotalChargeUsd=0.0426&timeout=600', body: { urls: ['https://www.reddit.com/r/gameDevClassifieds/', 'https://www.reddit.com/r/gameDevJobs/'], sort: 'new', postedAfter: '2026-12-26T12:00:00.000Z', maxPostsPerSource: 16, includeComments: false } }]);
     expect(started).toMatchObject({ used: 0, problem: null, pending: [{ name: 'posts', run: 'run1' }] });
     // Every post is paid for, also the ones that aren't jobs.
-    expect(await readService(service({ pending: started.pending }), world, LATER)).toMatchObject({ used: 2, pending: [], misses: [], jobs: [{ company: 'u/reef_games', reach: 'open', alert: true }] });
+    expect(await readService(service({ pending: started.pending }), world, LATER)).toMatchObject({ used: 2, pending: [], misses: [], jobs: [{ company: 'u/reef_games', reach: 'open' }] });
+  });
+});
+
+describe('Games Jobs Index', () => {
+  const FILE = 'https://gamesjobsindex.com/jobs.json';
+  const one = (id: string, over = {}) => ({ id, source_url: `https://boards.tidepool.test/${id}`, company: 'Tidepool', title: 'Tester', location: 'Remote', country: null, remote: true, workplace: 'remote', posted_at: '2026-12-26T10:00:00Z', first_seen: '2026-12-27T06:20:00.000Z', description_snippet: 'We make games.', salary_text: null, ...over });
+  const canary = { id: 'canary', source_url: 'https://gamesjobsindex.com/', company: 'The Index', title: 'Tester, owned by someone', first_seen: '2026-12-27T06:36:00.000Z', _canary: true };
+  const read = (searched: DueSite['searched'], ...records: unknown[]) => readIndex(due('gamesjobsindex', { searched }), web({ [FILE]: JSON.stringify({ _meta: {}, records: [...records, canary] }) }).world);
+  const FOLLOWED = { first: '2026-12-20T00:00:00.000Z', until: '2026-12-26T07:00:00.000Z' };
+
+  test('the first read has everything, with what I can clearly take on the board', async () => {
+    const site = { location: 'Lisbon', country: 'PT', remote: false, workplace: 'onsite' };
+    const got = await read({}, one('1', { posted_at: '2026-03-01T00:00:00Z' }), one('2', { title: '3D Artist' }), one('3', site));
+    expect(got).toMatchObject({ used: 3, problem: null, searched: { first: '2026-12-27T12:00:00.000Z', until: '2026-12-27T06:20:00.000Z' } });
+    expect(got.jobs).toMatchObject([{ title: 'Tester', url: 'https://boards.tidepool.test/1', reach: 'open', isRemote: true, warnings: [{ text: 'Only the start of the post was checked', level: 'low' }] }]);
+    expect(got.misses).toMatchObject([{ title: '3D Artist', reason: 'title' }, { title: 'Tester', place: 'Lisbon, Portugal', reason: 'place', why: "On-site in Lisbon, Portugal, and the whole post wasn't checked" }]);
+  });
+  test('after that, only what the Index added since', async () => {
+    const got = await read(FOLLOWED, one('old', { first_seen: FOLLOWED.until }), one('new'), one('unsure', { location: 'Oslo Office', country: 'SE', remote: false, workplace: null, posted_at: null, description_snippet: '' }), one('back', { posted_at: '2026-10-01T00:00:00Z' }));
+    expect(got).toMatchObject({ used: 3, misses: [], searched: { first: FOLLOWED.first, until: '2026-12-27T06:20:00.000Z' } });
+    expect(got.jobs.map(({ url, isRemote, reach }) => [url.split('/').at(-1), isRemote, reach])).toEqual([['new', true, 'open'], ['unsure', undefined, 'ask'], ['back', true, 'open']]);
+    expect(got.jobs[1]).toMatchObject({ posted: undefined, why: "Listed in Oslo Office, Sweden, and the whole post wasn't checked", warnings: [{ text: "The post wasn't checked" }] });
+  });
+  test('nothing new is no problem', async () => {
+    expect(await read({ ...FOLLOWED, until: '2026-12-27T06:20:00.000Z' }, one('1'))).toMatchObject({ used: 0, jobs: [], misses: [], problem: null });
+  });
+  test('jobs that share a page stay apart', async () => {
+    const page = 'https://tidepool.test/careers';
+    const got = await read(FOLLOWED, one('a', { source_url: page }), one('b b', { source_url: page, title: 'Designer' }), one('c', { source_url: `${page}#jobs` }), one('d', { source_url: `${page}#jobs` }));
+    expect(got.jobs.map(({ url }) => url)).toEqual([`${page}#a`, `${page}#b%20b`, `${page}#jobs&c`, `${page}#jobs&d`]);
+  });
+  test('says when it refuses, or when the file is not what it was', async () => {
+    const answers = (body: string | number) => readIndex(due('gamesjobsindex'), web({ [FILE]: body }).world);
+    expect((await answers(403)).problem).toBe('Games Jobs Index answered 403');
+    expect((await answers('<html>')).problem).toContain("couldn't be read");
+    expect((await answers('{"records": []}')).problem).toContain("doesn't look like before");
+    expect(await read(FOLLOWED, one('1'), { id: '2' })).toMatchObject({ used: 1, problem: "1 of the 2 jobs in Games Jobs Index's file couldn't be read" });
   });
 });
 
@@ -204,7 +242,7 @@ describe('the database', () => {
 
   test('sites need no key, wait to be turned on, and are read every hour', async () => {
     expect(await next()).toBeNull();
-    expect(await runAs(db, OWNER, 'update public.job_services set is_on = true where key_of is null returning via, has_key, monthly_limit')).toEqual(expect.arrayContaining(FEEDS.map((via) => ({ via, has_key: true, monthly_limit: null }))));
+    expect(await runAs(db, OWNER, 'update public.job_services set is_on = true where via = any ($1) returning via, has_key, monthly_limit', [FEEDS])).toEqual(expect.arrayContaining(FEEDS.map((via) => ({ via, has_key: true, monthly_limit: null }))));
     expect([(await next())!.via, (await next())!.via, (await next())!.via, await next()]).toEqual([...FEEDS, null]);
   });
   test('keeps what a feed had, and a read that failed leaves it', async () => {
@@ -225,5 +263,55 @@ describe('the database', () => {
     await runAs(db, OWNER, `select public.job_service_connect('fantastic', 'some-key-aaaaaaaaaaaaaaa')`);
     await runAs(db, OWNER, `update public.job_services set is_on = via = 'reddit'`);
     expect(await next()).toMatchObject({ via: 'reddit', key: 'some-key-aaaaaaaaaaaaaaa', limit: 1000 });
+  });
+
+  describe('one read at a random time', () => {
+    const moments = async (days: number) => (await db.query<{ at: string }>(`select to_char(public.job_moment(t, date '2026-12-01' + n), 'HH24:MI') as at from public.job_times t, generate_series(0, $1 - 1) n where t.window_minutes is not null order by n`, [days])).rows.map(({ at }) => at);
+    /** Whether it's due at that time in Brazil today, or as many days later. */
+    const isDue = async (time: string, later = 0) => (await db.query<{ due: boolean }>(`select public.job_is_time('gamesjobsindex', ((public.job_local(now())::date + $2::int) + $1::time) at time zone 'America/Sao_Paulo') as due`, [time, later])).rows[0]!.due;
+    beforeEach(() => db.exec(`update public.job_services set is_on = via = 'gamesjobsindex', started_at = null; update public.job_search set quiet_from = null, quiet_to = null;
+      update public.job_times set first_run = '04:00', counted_from = now() - interval '2 days', asked_at = null where via = 'gamesjobsindex'`));
+
+    test('each day has its own, always in the four hours, and it stays the same', async () => {
+      const all = await moments(200);
+      expect(all.every((at) => at >= '04:00' && at < '08:00')).toBe(true);
+      expect(new Set(all).size).toBeGreaterThan(90);
+      expect([all.some((at) => at < '04:30'), all.some((at) => at >= '07:30')]).toEqual([true, true]);
+      expect(await moments(200)).toEqual(all);
+    });
+    test("it's due from its moment until the window ends, and not after", async () => {
+      expect([await isDue('03:59'), await isDue('07:59'), await isDue('08:00'), await isDue('20:00')]).toEqual([false, true, false, false]);
+    });
+    test('a day that was read is over, whatever changes after', async () => {
+      await db.exec(`update public.job_services set started_at = (public.job_local(now())::date + time '00:01') at time zone 'America/Sao_Paulo' where via = 'gamesjobsindex'`);
+      expect([await isDue('07:59'), await isDue('07:59', 1)]).toEqual([false, true]);
+      await runAs(db, OWNER, `select public.job_set_times('gamesjobsindex', '10:00', null)`);
+      await db.exec(`update public.job_times set counted_from = now() - interval '2 days'`);
+      expect([await isDue('13:59'), await isDue('13:59', 1)]).toEqual([false, true]);
+    });
+    test("can't be searched by hand, alone or with all", async () => {
+      await expect(runAs(db, OWNER, `select public.job_search_now('gamesjobsindex')`)).rejects.toThrow('only read once a day');
+      await runAs(db, OWNER, `update public.job_services set is_on = true where via = 'gamejobs'`);
+      await runAs(db, OWNER, 'select public.job_search_now()');
+      expect((await db.query(`select via from public.job_times where asked_at is not null and via like 'game%'`)).rows).toEqual([{ via: 'gamejobs' }]);
+    });
+    test('the whole window stays out of the quiet time and in the day', async () => {
+      await expect(runAs(db, OWNER, `select public.job_set_quiet('07:00', '07:30')`)).rejects.toThrow('gamesjobsindex');
+      await runAs(db, OWNER, `select public.job_set_quiet('23:00', '04:00')`);
+      await expect(runAs(db, OWNER, `select public.job_set_times('gamesjobsindex', '19:30', null)`)).rejects.toThrow('quiet time');
+      await expect(runAs(db, OWNER, `select public.job_set_times('gamesjobsindex', '20:01', null)`)).rejects.toThrow('same day');
+      await runAs(db, OWNER, `select public.job_set_times('gamesjobsindex', '05:00', null)`);
+    });
+    // Last, since it changes the schedule itself.
+    test('handing it out counts as the read of the day, even if the run breaks', async () => {
+      // Any time of the day is in the window here, and its moment has passed.
+      await db.exec(`alter table public.job_times drop constraint job_times_window, drop constraint job_times_window_minutes_check;
+        update public.job_times set first_run = '00:00', window_minutes = 1440 where via = 'gamesjobsindex';
+        create or replace function public.job_moment(t public.job_times, day date) returns timestamp language sql stable set search_path = '' as 'select day::timestamp'`);
+      await db.exec(`update public.job_times set counted_from = now() - interval '2 days'`);
+      expect((await next())?.via).toBe('gamesjobsindex');
+      await db.exec(`update public.job_services set busy_until = null; update public.job_times set counted_from = now() - interval '2 days'`);
+      expect(await next()).toBeNull();
+    });
   });
 });

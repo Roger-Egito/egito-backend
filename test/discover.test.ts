@@ -56,16 +56,16 @@ describe('the first filter', () => {
   test('leaves out titles I would never take, and keeps unsure jobs only when they are close to what I do', () => {
     expect(look({ title: 'Senior Artist', place: 'Coral City' })).toEqual({ reason: 'title', why: '"artist" is a word to leave out' });
     expect(look({ title: 'Event Planner' })).toMatchObject({ reason: 'place' });
-    expect(look({ title: 'Event Planner', place: 'Coral City' }).ping).toBe(true);
+    expect(look({ title: 'Event Planner', place: 'Coral City' })).toMatchObject({ reach: 'open' });
     expect(look({ title: 'Prompt Designer' }, 'ai')).toMatchObject({ reason: 'place' });
     expect(look({ title: 'Driver', place: 'Coral City' }, 'ai')).toEqual({ reason: 'title', why: 'None of the words to look for are in the title' });
   });
-  test('warns about a senior job without holding it back, up to a point', () => {
-    expect(look({ title: 'Senior Game Designer', place: 'Coral City', text: 'You have 3-5 years of experience.' })).toMatchObject({ ping: true, warnings: [{ text: 'The title is for someone more senior', level: 'medium' }, { text: 'Asks for 3 years of experience', level: 'medium' }] });
-    expect(look({ title: 'Design Director', place: 'Coral City' }).ping).toBe(false);
-    expect(look({ place: 'Coral City', text: 'You have 8+ years of experience.' }).ping).toBe(false);
-    expect(look({ place: 'Coral City', text: 'You are fluent in German.' })).toMatchObject({ ping: false, warnings: [{ text: 'Asks for German', level: 'high' }] });
-    expect(look({ place: 'Coral City', text: 'Fluent German is a plus.' })).toMatchObject({ ping: true, warnings: [] });
+  test("warns about what's in the way, and how serious it is", () => {
+    expect(look({ title: 'Senior Game Designer', place: 'Coral City', text: 'You have 3-5 years of experience.' })).toMatchObject({ warnings: [{ text: 'The title is for someone more senior', level: 'medium' }, { text: 'Asks for 3 years of experience', level: 'medium' }] });
+    expect(look({ title: 'Design Director', place: 'Coral City' })).toMatchObject({ warnings: [{ text: 'The title is for someone more senior', level: 'high' }] });
+    expect(look({ place: 'Coral City', text: 'You have 8+ years of experience.' })).toMatchObject({ warnings: [{ text: 'Asks for 8 years of experience', level: 'high' }] });
+    expect(look({ place: 'Coral City', text: 'You are fluent in German.' })).toMatchObject({ warnings: [{ text: 'Asks for German', level: 'high' }] });
+    expect(look({ place: 'Coral City', text: 'Fluent German is a plus.' })).toMatchObject({ warnings: [] });
   });
   test('reads the years asked, not the years a studio has', () => {
     expect(yearsAsked('2+ years of experience with C#.\n4 years working on games.')).toBe(4);
@@ -111,12 +111,12 @@ function store() {
 const due = (over: Partial<DueBoard> = {}): DueBoard => ({ id: 'a', system: 'greenhouse', slug: 'tidepool', region: '', name: 'Tidepool', field: 'games', isNew: false, etag: null, seen: [], failures: 0, datedAt: '2026-12-25T00:00:00+00:00', ...over });
 
 describe('one round', () => {
-  test('saves only new matches, and alerts for the ones I can take', async () => {
+  test('saves only new matches', async () => {
     const kept = store();
     const { it } = world(() => new Response(greenhouse([listed(1, 'Tester', 'Coral City'), listed(2, 'Game Designer', 'Coral City'), listed(3, 'Artist', 'Coral City'), listed(4, 'Programmer', 'Oslo')]), { headers: { etag: 'W/"2"' } }));
     const done = await discover([due({ seen: ['1', '9'] })], RULES, kept, it);
     expect(kept.saved.a).toMatchObject({ etag: 'W/"2"', seen: ['1', '2', '3', '4'], isNew: false });
-    expect(kept.saved.a!.jobs.map((found) => [found.title, found.reach, found.alert])).toEqual([['Game Designer', 'open', true], ['Programmer', 'ask', false]]);
+    expect(kept.saved.a!.jobs.map((found) => [found.title, found.reach])).toEqual([['Game Designer', 'open'], ['Programmer', 'ask']]);
     expect(kept.saved.a!.misses).toEqual([{ title: 'Artist', url: 'https://jobs.test/3', place: 'Coral City', posted: '2026-12-24T00:00:00.000Z', reason: 'title', why: '"artist" is a word to leave out' }]);
     expect(done).toMatchObject({ boards: 1, added: 2, failed: 0 });
   });
@@ -142,12 +142,12 @@ describe('one round', () => {
     expect((await read({ datedAt: null, etag: '"2"' }))!.dates).toHaveLength(2);
     expect(calls).toHaveLength(4);
   });
-  test('a new board never alerts, and only keeps recent jobs I can clearly take', async () => {
+  test('a new board only keeps recent jobs I can clearly take', async () => {
     const kept = store();
     const { it } = world(() => new Response(greenhouse([listed(1, 'Tester', 'Coral City'), listed(2, 'Tester', 'Oslo'), listed(3, 'Game Designer', 'Coral City', 'We make games.', 90)])));
     await discover([due({ isNew: true })], RULES, kept, it);
     expect(kept.saved.a).toMatchObject({ isNew: false, seen: ['1', '2', '3'] });
-    expect(kept.saved.a!.jobs.map((found) => [found.url, found.alert])).toEqual([['https://jobs.test/1', false]]);
+    expect(kept.saved.a!.jobs.map(({ url }) => url)).toEqual(['https://jobs.test/1']);
     expect(kept.saved.a!.misses.map((missed) => [missed.url, missed.reason])).toEqual([['https://jobs.test/2', 'place']]);
   });
   test('the same job in two cities is one, with the city that suits me', async () => {
@@ -192,7 +192,7 @@ describe('the database', () => {
   const claim = async () => (await runAsService<{ got: { boards: DueBoard[]; rules: Rules } }>(db, 'select public.discover_claim($1) as got', [key]))[0]!.got;
   const save = async (board: string, jobs: object[], is_new = false) =>
     (await runAsService<{ added: number }>(db, 'select public.discover_save($1, $2, $3, $4, $5, $6, $7) as added', [key, board, '"1"', ['1'], is_new, JSON.stringify(jobs), '[]']))[0]!.added;
-  const found = (over = {}) => ({ title: 'Tester', url: 'https://jobs.test/1', place: 'Coral City', text: 'We make games.', pay: '', posted: '2026-12-24T00:00:00Z', reach: 'open', why: "It's in Coral City", warnings: [{ text: 'Asks for 3 years of experience', level: 'medium' }], alert: true, ...over });
+  const found = (over = {}) => ({ title: 'Tester', url: 'https://jobs.test/1', place: 'Coral City', text: 'We make games.', pay: '', posted: '2026-12-24T00:00:00Z', reach: 'open', why: "It's in Coral City", warnings: [{ text: 'Asks for 3 years of experience', level: 'medium' }], ...over });
 
   beforeAll(async () => {
     db = await freshDb();
@@ -239,13 +239,13 @@ describe('the database', () => {
     await expect(runAsService(db, 'select public.discover_claim(null)')).rejects.toThrow("isn't the key");
     for (const user of [null, OWNER]) await expect(runAs(db, user, 'select public.discover_claim($1)', [key])).rejects.toThrow('permission denied');
   });
-  test('saves a job once, with what it needs to be judged and alerted', async () => {
+  test('saves a job once, with what it needs to be judged, and no email before it has stars', async () => {
     const [board] = (await claim()).boards;
-    expect(await save(board!.id, [found(), found({ url: 'https://jobs.test/2' }), found({ url: 'https://jobs.test/3', title: 'Programmer', reach: 'ask', why: '', alert: false })])).toBe(2);
+    expect(await save(board!.id, [found(), found({ url: 'https://jobs.test/2' }), found({ url: 'https://jobs.test/3', title: 'Programmer', reach: 'ask', why: '' })])).toBe(2);
     expect(await save(board!.id, [found()])).toBe(0);
     const { rows } = await db.query('select lane, source, company, title, reach, reach_why, blockers, status, status_note, alert_at is not null as alerts from public.jobs order by url');
     expect(rows).toEqual([
-      { lane: 'board', source: 'greenhouse', company: 'Tidepool', title: 'Tester', reach: 'open', reach_why: "It's in Coral City", blockers: [{ text: 'Asks for 3 years of experience', level: 'medium' }], status: 'new', status_note: '', alerts: true },
+      { lane: 'board', source: 'greenhouse', company: 'Tidepool', title: 'Tester', reach: 'open', reach_why: "It's in Coral City", blockers: [{ text: 'Asks for 3 years of experience', level: 'medium' }], status: 'new', status_note: '', alerts: false },
       { lane: 'board', source: 'greenhouse', company: 'Tidepool', title: 'Programmer', reach: 'ask', reach_why: '', blockers: [{ text: 'Asks for 3 years of experience', level: 'medium' }], status: 'new', status_note: '', alerts: false },
     ]);
     expect(await one('select is_new, etag, seen from public.job_boards where id = $1', [board!.id])).toEqual({ is_new: false, etag: '"1"', seen: ['1'] });

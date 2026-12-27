@@ -1,4 +1,4 @@
-/** The email about new jobs, and sending it through the script in our Google account. No Deno APIs, like run.ts. */
+/** The email about the new jobs Claude gave 4 or 5 stars, and sending it through the script in our Google account. No Deno APIs, like run.ts. */
 import type { Verdict } from './filter.ts';
 import type { World } from './run.ts';
 import { askScript, type Script } from './script.ts';
@@ -11,6 +11,11 @@ export interface AlertJob extends Pick<Verdict, 'reach' | 'why'> {
   company: string;
   place: string;
   pay: string;
+  /** Its stars, and why it got them. */
+  fit: number;
+  notes: string;
+  /** Nobody said yes to the stars yet. */
+  isWaiting: boolean;
 }
 export interface Alert extends Script {
   to: string[];
@@ -25,19 +30,20 @@ const escape = (text: string) => text.replace(/[&<>"']/g, (letter) => `&#${lette
 /** Strangers wrote what's in a job, so all of it goes in as plain text. */
 export function mailOf({ isTest, jobs }: Alert): { subject: string; text: string; html: string } {
   if (isTest) {
-    const text = 'The alerts work. New jobs that match will come to this address.';
+    const text = 'The alerts work. New jobs with 4 or 5 stars will come to this address.';
     return { subject: 'Test of the job alerts', text, html: `<p>${text}</p>` };
   }
   const parts = jobs.map((job) => ({
-    head: `${job.title} at ${job.company}`,
+    head: `${'★'.repeat(job.fit)} ${job.title} at ${job.company}`,
     url: job.url,
-    lines: [[job.place, job.pay].filter(Boolean).join(' · '), [REACH[job.reach], job.why].filter(Boolean).join(': '), ...job.warnings.map((warning) => `⚠ ${warning}`)].filter(Boolean),
+    lines: [[job.place, job.pay].filter(Boolean).join(' · '), job.notes, [REACH[job.reach], job.why].filter(Boolean).join(': '), ...job.warnings.map((warning) => `⚠ ${warning}`)].filter(Boolean),
   }));
+  const ending = jobs.some(({ isWaiting }) => isWaiting) ? ['The stars are what Claude suggests, and wait for a yes on the Changes page.'] : [];
   const names = [...new Set(jobs.map(({ company }) => company))];
   return {
-    subject: (jobs.length === 1 ? parts[0]!.head : `${jobs.length} new jobs: ${names.slice(0, 3).join(', ')}${names.length > 3 ? ` and ${names.length - 3} more` : ''}`).replace(/\s+/g, ' '),
-    text: parts.map(({ head, url, lines }) => [head, ...lines, url].join('\n')).join('\n\n'),
-    html: parts.map(({ head, url, lines }) => `<p><a href="${escape(url)}"><strong>${escape(head)}</strong></a>${lines.map((line) => `<br>${escape(line)}`).join('')}</p>`).join('\n'),
+    subject: (jobs.length === 1 ? parts[0]!.head : `${jobs.length} good jobs: ${names.slice(0, 3).join(', ')}${names.length > 3 ? ` and ${names.length - 3} more` : ''}`).replace(/\s+/g, ' '),
+    text: [...parts.map(({ head, url, lines }) => [head, ...lines, url].join('\n')), ...ending].join('\n\n'),
+    html: [...parts.map(({ head, url, lines }) => `<p><a href="${escape(url)}"><strong>${escape(head)}</strong></a>${lines.map((line) => `<br>${escape(line)}`).join('')}</p>`), ...ending.map((line) => `<p>${line}</p>`)].join('\n'),
   };
 }
 
