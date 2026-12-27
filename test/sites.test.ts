@@ -81,11 +81,11 @@ describe('Remote Game Jobs', () => {
     expect(await readSite(due('remotegamejobs'), world, LATER)).toMatchObject({ jobs: [], seen: [], problem: "Remote Game Jobs: answered 429 for a job's page" });
     expect(asked).toEqual([FEED, url('1')]);
   });
-  test('opens 25 pages at most, a second apart, and none after its time', async () => {
+  test('opens 15 pages at most, three seconds apart, and none after its time', async () => {
     const many = Array.from({ length: 30 }, (_, n) => String(n));
     const { asked, world } = web({ [FEED]: rss(...many.map((id) => item(id, 'Tester'))), ...Object.fromEntries(many.map((id) => [url(id), page()])) });
-    expect((await readSite(due('remotegamejobs'), world, LATER)).seen).toHaveLength(25);
-    expect([asked.length, world.now() - NOW]).toEqual([26, 25_000]);
+    expect((await readSite(due('remotegamejobs'), world, LATER)).seen).toHaveLength(15);
+    expect([asked.length, world.now() - NOW]).toEqual([16, 45_000]);
     expect((await readSite(due('remotegamejobs'), web({ [FEED]: rss(item('1', 'Tester')) }).world, NOW - 1)).seen).toEqual([]);
   });
   test('says so when the feed is refused or changed, and keeps what it had', async () => {
@@ -105,26 +105,51 @@ describe('Work With Indies', () => {
   const FEED = 'https://www.workwithindies.com/careers/rss.xml';
   const url = (id: string) => `https://www.workwithindies.com/careers/${id}`;
   const item = (id: string, title: string) => `<item><title>${title}</title><link>${url(id)}</link><description>We make games.  Tags: [Design] [Freelance]</description><pubDate>Sat, 26 Dec 2026 00:00:00 GMT</pubDate></item>`;
-  test('reads its feed and never a page, and says the post was not checked', async () => {
-    const { asked, world } = web({ [FEED]: rss(item('1', 'Tidepool is hiring a Tester to work from Anywhere'), item('2', 'Tidepool is hiring an Artist to work from Oslo')) });
+  const page = (where: string, pay = '') => `<html><script type="application/ld+json">{"@type": "JobPosting", "description": "Broken \_here", "applicantLocationRequirements": {"name": "United Kingdom"}}</script><div class="job-description-container"><div class="posted">December 26, 2026</div><div class="tags job-type">Contract</div><div class="tags location">Not read</div><div class="tags remote">${where}</div><div class="tags salary${pay ? '' : ' w-condition-invisible w-dyn-bind-empty'}">${pay}</div><div class="job-description w-richtext"><p>We make games.</p> <p>Be kind.</p></div><div class="company-divider-box"></div><div class="game-description w-richtext"><p>About us</p></div></div></html>`;
+  test("opens the pages of the titles to look for, and keeps the site's own link", async () => {
+    const { asked, world } = web({ [FEED]: rss(item('1', 'Tidepool is hiring a Tester to work from Anywhere'), item('2', 'Tidepool is hiring an Artist to work from Oslo')), [url('1')]: page('Remote', '$10 - $20') });
     const read = await readSite(due('workwithindies'), world, LATER);
-    expect(asked).toEqual([FEED]);
-    expect(read).toMatchObject({ problem: null, misses: [{ title: 'Artist', place: 'Oslo' }], jobs: [{ title: 'Tester', company: 'Tidepool', url: url('1'), place: 'Anywhere', isRemote: true, reach: 'open', warnings: [{ text: "Only the short text of the site's feed was checked, not the post", level: 'low' }] }] });
+    expect(asked).toEqual([FEED, url('1')]);
+    expect(read).toMatchObject({ problem: null, seen: [url('1'), url('2')], misses: [{ title: 'Artist', place: 'Oslo' }] });
+    expect(read.jobs).toMatchObject([{ title: 'Tester', company: 'Tidepool', url: url('1'), place: 'Anywhere', pay: '$10 - $20', text: 'We make games.\nBe kind.', isRemote: true, reach: 'open', warnings: [] }]);
   });
-  test('knows a region or a time zone from a city', async () => {
-    const places = ['NA, SA, or EU', 'GMT ± 2 hours', 'PT, CT, or ET', 'NA & EU timezones', 'Europe', 'Hartford, CT', 'United Kingdom'];
-    const { world } = web({ [FEED]: rss(...places.map((place, n) => item(String(n), `Tidepool is hiring a  Designer ${n} to work from ${place}`))) });
+  test('the page says if it is remote, and the feed from where', async () => {
+    const places = [['NA, SA, or EU', 'Remote'], ['GMT ± 2 hours', 'Remote'], ['NA & EU timezones', 'Remote'], ['United Kingdom', 'Remote'], ['Hartford, CT', 'On-site']] as const;
+    const { world } = web({ [FEED]: rss(...places.map(([place], n) => item(String(n), `Tidepool is hiring a  Designer ${n} to work from ${place}`))), ...Object.fromEntries(places.map(([, where], n) => [url(String(n)), page(where)])) });
     const { jobs } = await readSite(due('workwithindies'), world, LATER);
     expect(jobs.map(({ place, isRemote, reach }) => [place, isRemote, reach])).toEqual([
       ['North America, South America, or Europe', true, 'open'],
       ['GMT ± 2 hours', true, 'ask'],
-      ['PT, CT, or ET', true, 'ask'],
       ['North America & Europe timezones', true, 'ask'],
-      ['Europe', true, 'ask'],
-      ['Hartford, CT', undefined, 'ask'],
-      ['United Kingdom', undefined, 'ask'],
+      ['United Kingdom', true, 'ask'],
+      ['Hartford, CT', false, 'ask'],
     ]);
-    expect(jobs.at(-1)!.why).toBe("Listed in United Kingdom, and the feed doesn't say if it's remote");
+  });
+  test('reads the pages of jobs that are in the panel already, each of them once', async () => {
+    const again = ['gone', 'old', 'broken', 'down', 'late'].map(url);
+    const { asked, world } = web({ [FEED]: rss(item('1', 'Tidepool is hiring a Tester to work from Anywhere')), [url('1')]: page('Remote'), [url('old')]: page('On-site', '$10'), [url('broken')]: '<html>New look</html>', [url('down')]: 429, [url('late')]: page('Remote') });
+    const read = await readSite(due('workwithindies', { again }), world, LATER);
+    expect(asked).toEqual([FEED, url('1'), ...again.slice(0, 4)]);
+    expect(read.jobs).toHaveLength(1);
+    expect(read.posts).toEqual([{ url: url('gone') }, { url: url('old'), remote: false, pay: '$10', text: 'We make games.\nBe kind.' }, { url: url('broken') }]);
+    expect(read.problem).toBe("Work With Indies: answered 429 for a job's page");
+  });
+  test('when the site refuses, keeps what its feed says and asks for the pages another time', async () => {
+    const items = ['Tester to work from Anywhere', 'Designer to work from GMT ± 2 hours', 'Designer to work from Oslo', 'Artist to work from Oslo'].map((job, n) => item(String(n), `Tidepool is hiring a ${job}`));
+    const { asked, world } = web({ [FEED]: rss(...items), [url('0')]: 403 });
+    const read = await readSite(due('workwithindies', { again: [url('old')] }), world, LATER);
+    expect(asked).toEqual([FEED, url('0')]);
+    expect(read).toMatchObject({ posts: [], unread: ['0', '1', '2'].map(url), seen: ['0', '1', '2', '3'].map(url), problem: "Work With Indies: answered 403 for a job's page" });
+    expect(read.jobs.map(({ isRemote, reach, why }) => [isRemote, reach, why])).toEqual([
+      [true, 'open', 'Remote, from anywhere'],
+      [true, 'ask', 'Remote, but listed in GMT ± 2 hours'],
+      [undefined, 'ask', "Listed in Oslo, and the feed doesn't say if it's remote"],
+    ]);
+    expect(read.jobs[0]!.warnings).toEqual([{ text: "Only the short text of the site's feed was checked, not the post", level: 'low' }]);
+  });
+  test('says when the page changed, and tries it again', async () => {
+    const { world } = web({ [FEED]: rss(item('1', 'Tidepool is hiring a Tester to work from Anywhere')), [url('1')]: '<html>New look</html>' });
+    expect(await readSite(due('workwithindies'), world, LATER)).toMatchObject({ jobs: [], misses: [], seen: [], problem: "Work With Indies: A job's page doesn't look like before" });
   });
 });
 
@@ -316,3 +341,54 @@ describe('the database', () => {
     });
   });
 });
+
+test('jobs of Work With Indies that were in the panel get their whole post, and new stars from Claude', async () => {
+  const OWNER = '00000000-0000-0000-0000-00000000000a';
+  const SHORT = `[{"text": "Only the short text of the site's feed was checked, not the post", "level": "low"}, {"text": "Asks for Norwegian", "level": "high"}]`;
+  const url = (id: string) => `https://www.workwithindies.com/careers/${id}`;
+  const db = await freshDb({
+    of: '20270102000000_job_site_posts.sql',
+    run: async (old) => {
+      await old.query(`insert into auth.users (id, email) values ($1, 'a@x.test')`, [OWNER]);
+      const add = (id: string, over: Record<string, unknown> = {}) => {
+        const row: Record<string, unknown> = { lane: 'site', source: 'Work With Indies', url: url(id), company: 'Tidepool', title: id, description: 'Short.', blockers: SHORT, ...over };
+        return old.query(`insert into public.jobs (${Object.keys(row).join(', ')}) values (${Object.keys(row).map((_, n) => `$${n + 1}`).join(', ')})`, Object.values(row));
+      };
+      await add('pending');
+      await add('approved', { fit: 3, fit_notes: 'From the short text', blockers: '[]' });
+      await add('mine', { fit: 5 });
+      await add('sheet', { lane: 'import', source: 'Spreadsheet', description: 'My notes', status: 'rejected', is_applied: true, fit: 2 });
+      await add('studio', { lane: 'board', source: 'greenhouse', url: 'https://boards.tidepool.test/1', description: 'The whole post' });
+      await add('elsewhere', { source: 'Remote Game Jobs', url: 'https://remotegamejobs.com/jobs/1' });
+      await old.query(`insert into public.job_finds (job_id, via, url) select id, 'workwithindies', $1 from public.jobs where title = 'studio'`, [url('studio')]);
+      await old.query(`insert into public.job_proposals (what, job_id, data, author, decided_at, is_approved) select 'fit', id, '{"fit": 3}', $1, case when title = 'approved' then now() end, case when title = 'approved' then true end from public.jobs where title in ('pending', 'approved')`, [OWNER]);
+    },
+  });
+  try {
+    const again = async () => (await db.query<{ again: string[] }>(`select again from public.job_services where via = 'workwithindies'`)).rows[0]!.again;
+    const list = await again();
+    expect([...list].sort()).toEqual(['approved', 'mine', 'pending', 'sheet'].map(url));
+    expect(list.at(-1)).toBe(url('sheet'));
+
+    const key = (await db.query<{ decrypted_secret: string }>(`select decrypted_secret from vault.decrypted_secrets where name = 'discover_key'`)).rows[0]!.decrypted_secret;
+    const save = (posts: object[]) => runAsService(db, `select public.discover_service_read(key => $1, via => 'workwithindies', source => 'Work With Indies', jobs => '[]', misses => '[]', used => 0, searched => '{}', problem => null, posts => $2)`, [key, JSON.stringify(posts)]);
+    await save(['approved', 'mine', 'sheet'].map((id) => ({ url: url(id), text: 'The whole post', pay: '$10', remote: true })));
+    expect(await again()).toEqual([url('pending')]);
+    await save([{ url: url('pending'), text: 'The whole post', remote: false }]);
+    expect(await again()).toEqual([]);
+    await runAsService(db, `select public.discover_service_read(key => $1, via => 'workwithindies', source => 'Work With Indies', jobs => '[]', misses => '[]', used => 0, searched => '{}', problem => null, unread => $2)`, [key, [url('refused')]]);
+    expect(await again()).toEqual([url('refused')]);
+
+    const { rows } = await db.query<Record<string, unknown>>(`select title, description, pay, is_remote, fit, blockers, (select count(*)::int from public.job_proposals p where p.job_id = j.id) as ratings from public.jobs j order by title`);
+    const language = [{ text: 'Asks for Norwegian', level: 'high' }];
+    expect(rows.filter(({ title }) => title !== 'elsewhere' && title !== 'studio')).toEqual([
+      { title: 'approved', description: 'The whole post', pay: '$10', is_remote: true, fit: null, blockers: [], ratings: 0 },
+      { title: 'mine', description: 'The whole post', pay: '$10', is_remote: true, fit: 5, blockers: language, ratings: 0 },
+      { title: 'pending', description: 'The whole post', pay: '', is_remote: false, fit: null, blockers: language, ratings: 0 },
+      { title: 'sheet', description: 'The whole post\n\nMy notes', pay: '$10', is_remote: true, fit: 2, blockers: language, ratings: 0 },
+    ]);
+    expect((await db.query<{ title: string }>('select title from public.job_unrated() order by title')).rows.map(({ title }) => title)).toEqual(['approved', 'elsewhere', 'pending', 'studio']);
+  } finally {
+    await db.close();
+  }
+}, 60_000);

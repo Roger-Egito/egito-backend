@@ -70,9 +70,9 @@ async function services(key: string, start: number) {
     const site = due.via === GAMES_INDEX.via ? GAMES_INDEX : SITES[due.via];
     const world = { fetch, now: Date.now, wait };
     const until = start + LAST_SEARCH;
-    const { jobs, misses, used, searched, pending, problem, note, seen = null } = await (site === GAMES_INDEX ? readIndex(due, world) : site ? readSite(due, world, until) : readService(due, world, until));
-    const added = rows<number>(await supabase.rpc('discover_service_read', { key, via: due.via, source: (site ?? SERVICES[due.via]!).name, jobs, misses, used, searched, problem, pending, note, seen }));
-    console.log(JSON.stringify({ service: due.via, used, matched: jobs.length, added, started: pending.length, problem, note }));
+    const { jobs, misses, used, searched, pending, problem, note, seen = null, posts = [], unread = [] } = await (site === GAMES_INDEX ? readIndex(due, world) : site ? readSite(due, world, until) : readService(due, world, until));
+    const added = rows<number>(await supabase.rpc('discover_service_read', { key, via: due.via, source: (site ?? SERVICES[due.via]!).name, jobs, misses, used, searched, problem, pending, note, seen, posts, unread }));
+    console.log(JSON.stringify({ service: due.via, used, matched: jobs.length, added, again: posts.length, started: pending.length, problem, note }));
   }
 }
 

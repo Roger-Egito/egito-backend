@@ -45,6 +45,10 @@ export interface ServiceRead extends Sorted {
   note: string | null;
   /** What a site's feed has now, only for sites (sites.ts). */
   seen?: string[];
+  /** The posts of jobs that are in the panel already (`again` in sites.ts). One without a text is gone. */
+  posts?: (Pick<CompanyJob, 'url'> & Partial<CompanyJob>)[];
+  /** Jobs that were found, but whose page was refused. It's asked for again the next time. */
+  unread?: string[];
 }
 
 interface Search {
