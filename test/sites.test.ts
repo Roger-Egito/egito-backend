@@ -3,7 +3,7 @@
  * made up, in the shape each site had on 2026-12-27.
  */
 import type { PGlite } from '@electric-sql/pglite';
-import { beforeAll, beforeEach, describe, expect, test } from 'vitest';
+import { beforeAll, beforeEach, describe, expect, test, vi } from 'vitest';
 import type { Rules } from '../supabase/functions/discover/filter.ts';
 import { readIndex } from '../supabase/functions/discover/gamesindex.ts';
 import { isHiring, jobsOf } from '../supabase/functions/discover/reddit.ts';
@@ -81,11 +81,13 @@ describe('Remote Game Jobs', () => {
     expect(await readSite(due('remotegamejobs'), world, LATER)).toMatchObject({ jobs: [], seen: [], problem: "Remote Game Jobs: answered 429 for a job's page" });
     expect(asked).toEqual([FEED, url('1')]);
   });
-  test('opens 15 pages at most, three seconds apart, and none after its time', async () => {
+  test.each([[0, 1000], [0.9999, 4000]])('opens 15 pages at most, one to four seconds apart, and none after its time (%s)', async (random, pace) => {
+    const chance = vi.spyOn(Math, 'random').mockReturnValue(random);
     const many = Array.from({ length: 30 }, (_, n) => String(n));
     const { asked, world } = web({ [FEED]: rss(...many.map((id) => item(id, 'Tester'))), ...Object.fromEntries(many.map((id) => [url(id), page()])) });
     expect((await readSite(due('remotegamejobs'), world, LATER)).seen).toHaveLength(15);
-    expect([asked.length, world.now() - NOW]).toEqual([16, 45_000]);
+    expect([asked.length, world.now() - NOW]).toEqual([16, 15 * pace]);
+    chance.mockRestore();
     expect((await readSite(due('remotegamejobs'), web({ [FEED]: rss(item('1', 'Tester')) }).world, NOW - 1)).seen).toEqual([]);
   });
   test('says so when the feed is refused or changed, and keeps what it had', async () => {

@@ -415,7 +415,7 @@ hand, and nothing here sends anything.
 Remote Game Jobs, Work With Indies and GameJobs.co have a public feed, which `discover` reads every hour, or
 twice a day for Work With Indies (`sites.ts`). They're rows of `job_services` with no key and no limit, and they start off. Only the jobs that
 the feed didn't have last time (`seen`) are looked at, and a job's page is only opened when its title is one to
-look for, up to 15 in a run and three seconds apart. A refusal stops the run.
+look for, up to 15 in a run and one to four seconds apart. A refusal stops the run.
 
 Work With Indies' terms forbid crawling, but its owner agreed to those limits on 2026-12-27: only pages of titles that
 match, each once, at least a second apart. Its jobs keep the site's own link, so they're applied to through it. The

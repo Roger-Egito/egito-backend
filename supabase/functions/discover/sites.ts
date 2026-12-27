@@ -28,9 +28,8 @@ interface Site {
   open(page: string): Partial<CompanyJob> | null;
 }
 
-/** Between two pages, so a site hardly notices. */
-
-const MINPACE = 500;
+/** Between two pages. Work With Indies was promised at least a second. */
+const MINPACE = 1000;
 const MAXPACE = 4000;
 
 function getRandomPace(min: number, max: number): number {
