@@ -265,6 +265,35 @@ describe('the database', () => {
     await expect(runAs(db, OWNER, 'select public.discover_service($1)', [key])).rejects.toThrow('permission denied');
     await expect(runAsService(db, `select public.discover_service('wrong')`)).rejects.toThrow("isn't the key");
   });
+  test('finds the jobs that did not match by their words, with how many for each reason', async () => {
+    const at = (n: number) => `https://tidepool.test/${n}`;
+    await read('theirstack', [], [missed({ url: at(1) }), missed({ url: at(2), title: 'Accountant' }), missed({ url: at(3), title: 'Sound Artist', reason: 'place' }), missed({ url: at(4), title: 'Old Artist' })]);
+    await db.query(`update public.job_misses set found_at = now() - (substring(url from '\\d+$') || ' hours')::interval`);
+    const find = async (args = '', user = ADMIN) => (await runAs<{ r: { counts: object; misses: { title: string }[] } }>(db, user, `select public.job_find_misses(${args}) as r`))[0]!.r;
+    const titles = async (args = '') => (await find(args)).misses.map(({ title }) => title);
+    expect(await find('many => 0')).toEqual({ counts: { title: 3, place: 1 }, misses: [] });
+    expect(await titles()).toEqual(['Artist', 'Accountant', 'Sound Artist', 'Old Artist']);
+    expect(await titles('many => 2')).toEqual(['Artist', 'Accountant']);
+    // The words can go over from the title into the company, and % is only a letter.
+    expect(await titles(`' ARTIST tide '`)).toEqual(['Artist', 'Sound Artist', 'Old Artist']);
+    expect(await titles(`'%'`)).toEqual([]);
+    expect(await titles(`'artist', 'place'`)).toEqual(['Sound Artist']);
+    expect((await find(`'artist', 'place'`)).counts).toEqual({ title: 2, place: 1 });
+    // One that was kept isn't one of them anymore.
+    await runAs(db, OWNER, 'select public.job_keep_miss(id) from public.job_misses where title = $1', ['Old Artist']);
+    expect((await find()).counts).toEqual({ title: 2, place: 1 });
+    expect(await find('', EDITOR)).toEqual({ counts: {}, misses: [] });
+  });
+  test('Admins mark favorites, and the list says how a job fits and what it was posted with', async () => {
+    const board = (await one<{ id: string }>('select id from public.job_boards')).id;
+    await runAsService(db, 'select public.discover_save($1, $2, $3, $4, $5, $6, $7)', [key, board, '', [], false, JSON.stringify([job()]), '[]']);
+    const said = () => runAs(db, ADMIN, 'select fit, fit_notes, is_favorite, system from public.job_facts');
+    expect(await said()).toEqual([{ fit: null, fit_notes: '', is_favorite: false, system: 'lever' }]);
+    await db.exec(`update public.jobs set fit = 4, fit_notes = 'Unity'`);
+    expect(await runAs(db, EDITOR, 'update public.jobs set is_favorite = true returning id')).toEqual([]);
+    expect(await runAs(db, ADMIN, 'update public.jobs set is_favorite = true returning is_favorite')).toEqual([{ is_favorite: true }]);
+    expect(await said()).toEqual([{ fit: 4, fit_notes: 'Unity', is_favorite: true, system: 'lever' }]);
+  });
   test('Editors see none of it', async () => {
     await read('theirstack', [job()], [missed()]);
     for (const table of ['job_facts', 'job_finds', 'job_misses', 'job_miss_counts']) expect(await runAs(db, EDITOR, `select * from public.${table}`)).toEqual([]);

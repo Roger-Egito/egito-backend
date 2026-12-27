@@ -226,6 +226,7 @@ which Claude can't call:
 - **Accepting and sending** name the version of each draft that was on the screen, and are refused
   if someone changed one since. An edit after that takes the acceptance back.
 - **Sending** works once. It locks the documents and answers that went out.
+- **Favorites** (`is_favorite`) are the same for everyone who works on the jobs.
 - **`job:<id>`** is the channel for who's on a job and for what changes in its answers.
 
 Claude drafts through its own tools (`supabase/functions/career/jobs.ts`), on a request about the job
@@ -375,7 +376,8 @@ hand, and nothing here sends anything.
 
 `job_finds` has every source that had a job, and when, not only the first. A job is the same one when the
 address is, or the company and the title within 60 days. The panel's job analytics read `job_facts` and
-`job_miss_counts`, which only show what the reader may see.
+`job_miss_counts`, which only show what the reader may see. `job_find_misses` searches the jobs that didn't
+match, with how many there are for each reason.
 
 #### When a post was posted and edited
 
