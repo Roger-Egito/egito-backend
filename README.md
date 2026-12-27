@@ -238,7 +238,9 @@ the job's page.
 
 Adding a job, moving it to another status, its fit, and its drafts being ready are only proposals
 (`job_proposals`). The panel shows them right away, marked as waiting, and `jobs` changes once a person
-approves it in Changes. One that a person got ahead of, by moving the job since, can only be discarded.
+approves it in Changes. `rate_jobs` proposes the fit of many jobs at once, from the posts `unrated_jobs`
+gives, and `job_decide_many` approves them together. What the same Claude starts within 15 minutes of
+reading posts needs a person's OK first. One that a person got ahead of, by moving the job since, can only be discarded.
 
 The function reads the words to avoid with the project's secret key, so Claude only hears about the
 ones in its own text. It reads games that have no saved change from the draft branch, with the

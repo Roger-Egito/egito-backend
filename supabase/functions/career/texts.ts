@@ -123,7 +123,7 @@ export const CHANGES = `- CVs, cover letters, their layouts and the games' pages
 - Pictures and clips: \`list_items\` with the kind "media" has the ones there are, \`create_item\` adds one that was attached to a request, and \`delete_item\` takes out one no game uses. One that was only sent in a chat doesn't get here: the person attaches it on the request's page in the panel.
 - The files above: with \`propose_edit\` or \`propose_file\`. Nothing changes until Roger publishes it. For something you change in the same task, give the request's id too, so both show together.
 - A job's CV, letter and answers: with the tools for that job, after \`open_job\`.
-- The jobs themselves: \`find_jobs\` finds them, \`add_job\` adds one and \`change_job_status\` moves one. Both only ask: the job stays as it is until a person approves it on the Changes page. So say it waits for them, never that it's done.
+- The jobs themselves: \`find_jobs\` finds them, \`add_job\` adds one, \`change_job_status\` moves one, and \`rate_jobs\` gives several their stars. They only ask: a job stays as it is until a person approves it on the Changes page. So say it waits for them, never that it's done.
 
 You can't approve or publish anything. People do that on the panel's Changes page (${PANEL}#/changes), and it's where every change of yours waits. When something else isn't possible with these tools, say so and that it's done in the panel, and don't look for another way to do it.`;
 
@@ -138,6 +138,7 @@ export const NEXT: Record<Task, string> = {
 
 It reaches the site only once a person publishes it. For a game's page, call \`start\` again with the task "post", since that one has rules of its own.`,
   'job search': `- To draft an application: \`list_jobs\`, then \`open_job\`, which says how to go on.
+- To rate the new jobs, many at once: \`unrated_jobs\`, then \`rate_jobs\`. The stars wait for a person's approval.
 - To add a job, or to say that one was sent, answered or is over: \`add_job\` and \`change_job_status\`. Both wait for a person's approval.
 - To change a CV or a letter for no job in the panel: \`start_request\`.
 - To find jobs, get ready for an interview or write an answer for a job that isn't in the panel: ${READ} Then answer here.`,

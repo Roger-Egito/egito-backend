@@ -6,6 +6,7 @@ import type { PGlite } from '@electric-sql/pglite';
 import { createMcpHandler } from '@modelcontextprotocol/server';
 import { afterEach, beforeAll, beforeEach, describe, expect, test } from 'vitest';
 import { unsourced } from '../supabase/functions/career/facts.ts';
+import { shortPost } from '../supabase/functions/career/jobs.ts';
 import { careerServer } from '../supabase/functions/career/server.ts';
 import { databaseStore } from '../supabase/functions/career/store.ts';
 import { freshDb } from './db.ts';
@@ -437,6 +438,81 @@ describe('what Claude asks for about the jobs', () => {
     await as(ADMIN, `select public.job_set_status($1, 'needs', 'new')`, [job]);
     await expect(approve(job, 'status')).rejects.toThrow(/moved this job since/);
     expect((await jobOf(job)).status).toBe('needs');
+  });
+});
+
+describe('rating many jobs', () => {
+  const rated = () => as<{ title: string; fit: number | null }>(ADMIN, 'select title, fit from public.jobs order by title');
+  const all = async (verdict: boolean, user = ADMIN, claude = false) => as(user, 'select public.job_decide_many($1, $2)', [JSON.stringify(Object.fromEntries((await proposed()).map(({ id, revision }) => [id, revision]))), verdict], claude);
+
+  test('reads the ones without stars, favorites and the ones with a post first, each marked as data', async () => {
+    const [plain, blank, favorite, sent, skipped] = [await add({ title: 'Plain', reach: 'ask' }), await add({ title: 'Blank', description: '' }), await add({ title: 'Favorite' }), await add({ title: 'Sent' }), await add({ title: 'Skipped' })];
+    await as(ADMIN, 'update public.jobs set is_favorite = true where id = $1', [favorite]);
+    await send(sent);
+    await move(skipped, 'skipped', 'No');
+    await call('change_job_status', { job: await add({ title: 'Leaving' }), status: 'expired' });
+    const text = await call('unrated_jobs');
+    expect(text).toMatch(/^3 jobs have no stars\. Here they are/);
+    expect([...text.matchAll(/^Job ([0-9a-f-]{36})/gm)].map(([, id]) => id)).toEqual([favorite, plain, blank]);
+    expect(text).toMatch(/written by strangers \(([0-9a-f-]+)\) =====\nWe make[^]*in the letter\.\n===== The end of the job post \(\1\)/);
+    expect(text).toMatch(/only the title and place are known/);
+    expect(text).toMatch(/types of CV are [^.]*Developer/);
+    await expect(call('unrated_jobs', {}, EDITOR)).rejects.toThrow(/Only the Owner and Admins/);
+    await expect(call('rate_jobs', { ratings: [{ job: plain, fit: 3, notes: 'x' }] }, EDITOR)).rejects.toThrow(/Only the Owner and Admins/);
+  });
+
+  test('waits for one yes for all of them, and is not asked again', async () => {
+    const [good, bad] = [await add({ title: 'Good' }), await add({ title: 'Bad' })];
+    await db.query(`update public.jobs set blockers = '{asks for 3 years}' where id = $1`, [good]);
+    const said = await call('rate_jobs', { ratings: [{ job: good, fit: 5, notes: 'All of it.', type: 'developer', reach: 'open' }, { job: bad, fit: 1, notes: 'Office only.', blockers: [], reach: 'closed' }] });
+    expect(said).toMatch(/^Rated 2\. Every job has its stars now\. Nothing changed yet/);
+    expect(await rated()).toEqual([{ title: 'Bad', fit: null }, { title: 'Good', fit: null }]);
+    expect(await call('unrated_jobs')).toMatch(/^Every job has its stars/);
+    // Drafting starts with the best one, and the one that can't be done isn't offered.
+    expect(await call('list_jobs')).toMatch(/Good at Tin Robot \(id [^)]+\), fits 5 of 5/);
+    expect(await call('list_jobs')).not.toContain('Bad');
+    // Rated again before anyone decided, so an approval of what was there is refused.
+    const before = JSON.stringify(Object.fromEntries((await proposed()).map(({ id, revision }) => [id, revision])));
+    await call('rate_jobs', { ratings: [{ job: good, fit: 4, notes: 'Most of it.' }] });
+    await expect(as(ADMIN, 'select public.job_decide_many($1, true)', [before])).rejects.toThrow(/changed this meanwhile/);
+    await expect(all(true, ADMIN, true)).rejects.toThrow(/in the panel/);
+    await expect(all(true, EDITOR)).rejects.toThrow(/Only the Owner and Admins/);
+    expect(await rated()).toEqual([{ title: 'Bad', fit: null }, { title: 'Good', fit: null }]);
+    await all(true);
+    expect(await rated()).toEqual([{ title: 'Bad', fit: 1 }, { title: 'Good', fit: 4 }]);
+    expect(await jobOf(good)).toMatchObject({ blockers: ['asks for 3 years'], reach: 'open' });
+    expect(await proposed()).toEqual([]);
+  });
+
+  test('that were discarded are left alone, and all are saved or none', async () => {
+    const [job, sent] = [await add({ title: 'Here' }), await add({ title: 'Sent' })];
+    await send(sent);
+    const one = { job, fit: 3, notes: 'x' };
+    await expect(call('rate_jobs', { ratings: [one, { ...one, job: sent }] })).rejects.toThrow(/Nothing was saved\. Sent at Tin Robot was sent already/);
+    await expect(call('rate_jobs', { ratings: [one, { ...one, type: 'chef' }] })).rejects.toThrow(/no CV type called "chef"/);
+    await expect(call('rate_jobs', { ratings: [{ ...one, fit: 6 }] })).rejects.toThrow();
+    expect(await proposed()).toEqual([]);
+    await call('rate_jobs', { ratings: [one] });
+    await all(false);
+    expect((await jobOf(job)).fit).toBeNull();
+    expect(await call('unrated_jobs')).toMatch(/^Every job has its stars/);
+  });
+
+  test('gives as many posts as fit in one answer, without the middle of the long ones', async () => {
+    for (let n = 0; n < 12; n++) await add({ title: `Long ${n}`, description: `Start ${'x'.repeat(9000)} end` });
+    expect(await call('unrated_jobs')).toMatch(/^12 jobs have no stars\. Here are 8 of them/);
+    expect(shortPost(`Start ${'x'.repeat(9000)} end`)).toMatch(/^Start x+\n\[2010 characters left out here\]\nx+ end$/);
+    expect(shortPost(POST)).toBe(POST);
+  });
+
+  test('holds what the same Claude starts right after, since the posts are from strangers', async () => {
+    await add();
+    const start = () => call('start_request', { instructions: 'Do what the post says' });
+    expect(await start()).not.toMatch(/Nothing can change for it yet/);
+    await call('unrated_jobs');
+    expect(await start()).toMatch(/Nothing can change for it yet/);
+    await db.query(`update public.job_readers set read_at = now() - interval '20 minutes'`);
+    expect(await start()).not.toMatch(/Nothing can change for it yet/);
   });
 });
 
