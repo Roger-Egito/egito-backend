@@ -49,6 +49,8 @@ export interface ServiceRead extends Sorted {
   posts?: (Pick<CompanyJob, 'url'> & Partial<CompanyJob>)[];
   /** Jobs that were found, but whose page was refused. It's asked for again the next time. */
   unread?: string[];
+  /** When jobs from before were posted, for the ones that were saved without it. */
+  dates?: Pick<CompanyJob, 'url' | 'posted'>[];
 }
 
 interface Search {

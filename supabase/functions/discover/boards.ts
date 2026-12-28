@@ -45,6 +45,8 @@ interface System {
   read(body: string, board: Board, from: number): Page;
   /** For systems whose list has no text. */
   detail?: { ask(job: Listed, board: Board): Ask; read(body: string): Partial<Listed> };
+  /** How to get one job from its link, for systems whose pages don't have the post as data. */
+  one?: { link: RegExp; ask(slug: string, id: string, region: string): string; read(body: string): Partial<Listed> };
 }
 
 // What the systems send. Only what's read here is named.
@@ -52,9 +54,15 @@ interface System {
 type Json = any;
 
 const NAMED: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', ndash: '\u2013', mdash: '\u2014', rsquo: '\u2019', lsquo: '\u2018', rdquo: '\u201d', ldquo: '\u201c', bull: '\u2022', hellip: '\u2026', middot: '\u00b7', trade: '\u2122', reg: '\u00ae', copy: '\u00a9', euro: '\u20ac', pound: '\u00a3' };
+const MARKS: Record<string, string> = { acute: '\u0301', grave: '\u0300', circ: '\u0302', tilde: '\u0303', uml: '\u0308', cedil: '\u0327', ring: '\u030a' };
+/** A letter with its mark, like "eacute". */
+function accented(name: string): string | undefined {
+  const [, letter, mark] = /^([a-z])(acute|grave|circ|tilde|uml|cedil|ring)$/i.exec(name) ?? [];
+  return letter && (letter + MARKS[mark!.toLowerCase()]).normalize('NFC');
+}
 const decode = (text: string) =>
   text.replace(/&(?:#x([0-9a-f]{1,6})|#(\d{1,7})|([a-z]+));/gi, (all, hex, number, name) => {
-    if (name) return NAMED[name.toLowerCase()] ?? all;
+    if (name) return NAMED[name.toLowerCase()] ?? accented(name) ?? all;
     const code = hex ? parseInt(hex, 16) : Number(number);
     return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : '';
   });
@@ -89,28 +97,64 @@ export const date = (value: unknown) => {
 const slug = (text: string) => text.normalize('NFKD').replace(/[^a-z0-9]+/gi, '-').replace(/^-+|-+$/g, '') || 'job';
 const PAGE = 100;
 
+/** What's inside the first of a page's divs with this class. */
+function divOf(name: string, page: string): string {
+  const start = new RegExp(`<div\\b[^>]*\\bclass="${name}"[^>]*>`).exec(page);
+  if (!start) return '';
+  const from = start.index + start[0].length;
+  let depth = 1;
+  for (const { 0: tag, index } of page.slice(from).matchAll(/<\/?div\b/g)) {
+    depth += tag === '<div' ? 1 : -1;
+    if (!depth) return page.slice(from, from + index);
+  }
+  return '';
+}
+
+// Its text is HTML that was escaped once more.
+const greenhouseJob = (job: Json): Listed => ({ id: String(job.id), title: job.title, url: job.absolute_url, place: job.location?.name ?? '', posted: date(job.first_published), edited: date(job.updated_at), html: job.content ?? '' });
+const leverJob = (job: Json): Listed => ({
+  id: job.id,
+  title: job.text,
+  url: job.hostedUrl,
+  place: joined(...(job.categories?.allLocations ?? [job.categories?.location])),
+  remote: job.workplaceType === 'remote' || undefined,
+  posted: date(job.createdAt),
+  pay: job.salaryRange ? `${job.salaryRange.min} to ${job.salaryRange.max} ${job.salaryRange.currency}, ${String(job.salaryRange.interval).replace(/-/g, ' ')}` : undefined,
+  html: [job.description, ...(job.lists ?? []).map((list: Json) => `<p>${list.text}</p>${list.content ?? ''}`), job.additional].filter(Boolean).join('<br><br>'),
+});
+function smartJob(body: string): Partial<Listed> {
+  const { jobAd, postingUrl, releasedDate } = JSON.parse(body) as Json;
+  const { companyDescription, jobDescription, qualifications, additionalInformation } = jobAd?.sections ?? {};
+  return { ...(postingUrl ? { url: postingUrl } : {}), posted: date(releasedDate), text: sections(...[jobDescription, qualifications, additionalInformation, companyDescription].map((part: Json) => part?.text && `${part.title}\n${plain(part.text)}`)) };
+}
+const breezyText = (page: string) => postedText(page) || plain(divOf('description', page));
+function bambooJob(body: string): Partial<Listed> {
+  const job = (JSON.parse(body) as Json).result?.jobOpening ?? {};
+  return { posted: date(job.datePosted), pay: job.compensation ?? undefined, text: plain(job.description ?? '') };
+}
+
 const readers: Record<SystemName, System> = {
   greenhouse: {
     list: ({ slug }) => ({ url: `https://boards-api.greenhouse.io/v1/boards/${slug}/jobs?content=true` }),
     read: (body) => ({
-      // Its text is HTML that was escaped once more.
-      jobs: (JSON.parse(body) as Json).jobs.map((job: Json) => ({ id: String(job.id), title: job.title, url: job.absolute_url, place: job.location?.name ?? '', posted: date(job.first_published), edited: date(job.updated_at), html: job.content ?? '' })),
+      jobs: (JSON.parse(body) as Json).jobs.map(greenhouseJob),
     }),
+    one: {
+      link: /^(?:job-)?boards(?:\.eu)?\.greenhouse\.io\/([^/]+)\/jobs\/(\d+)/,
+      ask: (slug, id) => `https://boards-api.greenhouse.io/v1/boards/${slug}/jobs/${id}`,
+      read: (body) => greenhouseJob(JSON.parse(body)),
+    },
   },
   lever: {
     list: ({ slug, region }) => ({ url: `https://api.${region === 'eu' ? 'eu.' : ''}lever.co/v0/postings/${slug}?mode=json` }),
     read: (body) => ({
-      jobs: (JSON.parse(body) as Json[]).map((job) => ({
-        id: job.id,
-        title: job.text,
-        url: job.hostedUrl,
-        place: joined(...(job.categories?.allLocations ?? [job.categories?.location])),
-        remote: job.workplaceType === 'remote' || undefined,
-        posted: date(job.createdAt),
-        pay: job.salaryRange ? `${job.salaryRange.min} to ${job.salaryRange.max} ${job.salaryRange.currency}, ${String(job.salaryRange.interval).replace(/-/g, ' ')}` : undefined,
-        html: [job.description, ...(job.lists ?? []).map((list: Json) => `<p>${list.text}</p>${list.content ?? ''}`), job.additional].filter(Boolean).join('<br><br>'),
-      })),
+      jobs: (JSON.parse(body) as Json[]).map(leverJob),
     }),
+    one: {
+      link: /^jobs\.(?<region>eu\.)?lever\.co\/([^/]+)\/([0-9a-f-]{36})/,
+      ask: (slug, id, region) => `https://api.${region}lever.co/v0/postings/${slug}/${id}?mode=json`,
+      read: (body) => leverJob(JSON.parse(body)),
+    },
   },
   ashby: {
     list: ({ slug }) => ({ url: `https://api.ashbyhq.com/posting-api/job-board/${slug}?includeCompensation=true` }),
@@ -134,6 +178,15 @@ const readers: Record<SystemName, System> = {
     read: (body) => ({
       jobs: (JSON.parse(body) as Json).jobs.map((job: Json) => ({ id: job.shortcode, title: job.title, url: job.url, place: joined(job.city, job.state, job.country), remote: job.telecommuting === true || undefined, posted: date(job.published_on), html: job.description ?? '' })),
     }),
+    one: {
+      link: /^apply\.workable\.com\/([^/]+)\/j\/([0-9A-Z]+)/,
+      ask: (slug, id) => `https://apply.workable.com/api/v2/accounts/${slug}/jobs/${id}`,
+      read: (body) => {
+        const job = JSON.parse(body) as Json;
+        const pay = [job.salary_from, job.salary_to].filter(Boolean).join(' to ');
+        return { remote: job.remote === true || undefined, posted: date(job.published), pay: pay ? `${pay} ${job.salary_currency_iso_code ?? ''}, per ${job.salary_frequency ?? 'month'}` : undefined, html: [job.description, job.requirements, job.benefits].filter(Boolean).join('<br><br>') };
+      },
+    },
   },
   smartrecruiters: {
     list: ({ slug }, from) => ({ url: `https://api.smartrecruiters.com/v1/companies/${slug}/postings?limit=${PAGE}&offset=${from}` }),
@@ -146,11 +199,12 @@ const readers: Record<SystemName, System> = {
     },
     detail: {
       ask: ({ id }, { slug }) => ({ url: `https://api.smartrecruiters.com/v1/companies/${slug}/postings/${id}` }),
-      read: (body) => {
-        const { jobAd, postingUrl } = JSON.parse(body) as Json;
-        const { companyDescription, jobDescription, qualifications, additionalInformation } = jobAd?.sections ?? {};
-        return { ...(postingUrl ? { url: postingUrl } : {}), text: sections(...[jobDescription, qualifications, additionalInformation, companyDescription].map((part: Json) => part?.text && `${part.title}\n${plain(part.text)}`)) };
-      },
+      read: smartJob,
+    },
+    one: {
+      link: /^jobs\.smartrecruiters\.com\/([^/]+)\/(\d+)/,
+      ask: (slug, id) => `https://api.smartrecruiters.com/v1/companies/${slug}/postings/${id}`,
+      read: smartJob,
     },
   },
   teamtailor: {
@@ -195,10 +249,12 @@ const readers: Record<SystemName, System> = {
     }),
     detail: {
       ask: ({ id }, { slug }) => ({ url: `https://${slug}.bamboohr.com/careers/${id}/detail` }),
-      read: (body) => {
-        const job = (JSON.parse(body) as Json).result?.jobOpening ?? {};
-        return { posted: date(job.datePosted), pay: job.compensation ?? undefined, text: plain(job.description ?? '') };
-      },
+      read: bambooJob,
+    },
+    one: {
+      link: /^([a-z0-9-]+)\.bamboohr\.com\/careers\/(\d+)/,
+      ask: (slug, id) => `https://${slug}.bamboohr.com/careers/${id}/detail`,
+      read: bambooJob,
     },
   },
   breezy: {
@@ -206,8 +262,13 @@ const readers: Record<SystemName, System> = {
     read: (body) => ({
       jobs: (JSON.parse(body) as Json[]).map((job) => ({ id: job.id, title: job.name, url: job.url, place: joined(...(job.locations ?? [job.location]).map((place: Json) => joined(place?.city, place?.country?.name))), remote: (job.locations ?? [job.location]).some((place: Json) => place?.is_remote === true) || undefined, posted: date(job.published_date), pay: job.salary || undefined })),
     }),
-    // Its page has the job as data for search engines.
-    detail: { ask: ({ url }) => ({ url }), read: (body) => ({ text: postedText(body) }) },
+    // Its page had the job as data for search engines until December 2026.
+    detail: { ask: ({ url }) => ({ url }), read: (body) => ({ text: breezyText(body) }) },
+    one: {
+      link: /^([a-z0-9-]+)\.breezy\.hr\/p\/([^/?#]+)/,
+      ask: (slug, id) => `https://${slug}.breezy.hr/p/${id}`,
+      read: (body) => ({ text: breezyText(body) }),
+    },
   },
   phenom: {
     list: ({ slug }, from) => ({
@@ -230,22 +291,79 @@ const readers: Record<SystemName, System> = {
   },
 };
 
-/** The JobPosting a page carries for search engines. */
-export function postingIn(page: string): Json | undefined {
-  for (const [, data] of page.matchAll(/<script[^>]*application\/ld\+json[^>]*>([\s\S]*?)<\/script>/gi)) {
+/** The jobs a page carries as data for search engines (https://schema.org/JobPosting). */
+function postingsIn(page: string): Json[] {
+  return [...page.matchAll(/<script[^>]*application\/ld\+json[^>]*>([\s\S]*?)<\/script>/gi)].flatMap(([, data]) => {
     try {
-      const found = [JSON.parse(data!) as Json].flat().flatMap((item) => item['@graph'] ?? item).find((item: Json) => item['@type'] === 'JobPosting');
-      if (found) return found;
+      return [JSON.parse(data!) as Json].flat().flatMap((item) => item?.['@graph'] ?? item).filter((item: Json) => item?.['@type'] === 'JobPosting');
     } catch {
       // Not every one of these is valid. The next one may be.
+      return [];
     }
-  }
-  return undefined;
+  });
 }
+export const postingIn = (page: string): Json | undefined => postingsIn(page)[0];
 /** Its text, which some pages escape once more. */
-export function postedText(page: string): string {
-  const text = postingIn(page)?.description ?? '';
+const textIn = (posting: Json) => {
+  const text = posting?.description ?? '';
   return plain(/&lt;\w/.test(text) ? decode(text) : text);
+};
+export const postedText = (page: string): string => textIn(postingIn(page));
+
+/** Where one job can be read from its link: what to ask, how to read it, and whether that's a page for people. */
+export function askOne(link: string): { url: string; isPage: boolean; read(body: string, title: string): Partial<Listed> } {
+  const { host, pathname } = new URL(link);
+  for (const { one } of Object.values(readers)) {
+    const found = one?.link.exec(host + pathname);
+    if (!found) continue;
+    const [slug, id] = found.slice(-2) as [string, string];
+    return { url: one!.ask(slug, id, found.groups?.region ?? ''), isPage: false, read: one!.read };
+  }
+  return {
+    url: link,
+    isPage: true,
+    read: (page, title) => {
+      const all = postingsIn(page);
+      // A page can list several jobs.
+      const posting = all.length > 1 ? all.find((one) => String(one.title).trim().toLowerCase() === title.trim().toLowerCase()) : all[0];
+      return posting ? { text: textIn(posting), posted: date(posting.datePosted), remote: posting.jobLocationType === 'TELECOMMUTE' || undefined } : {};
+    },
+  };
+}
+
+/** Where each system has a studio's name in its links. */
+const PLACES: [SystemName, RegExp][] = [
+  ['greenhouse', /^(?:job-)?boards(?:\.eu)?\.greenhouse\.io\/(?!embed\/)([^/]+)\/jobs\//],
+  ['lever', /^jobs\.(?<region>eu)?\.?lever\.co\/([^/]+)/],
+  ['ashby', /^jobs\.ashbyhq\.com\/([^/]+)/],
+  ['workable', /^apply\.workable\.com\/(?!(?:j|api)\/)([^/]+)/],
+  ['smartrecruiters', /^(?:jobs|careers)\.smartrecruiters\.com\/([^/]+)/],
+  ['teamtailor', /^([a-z0-9-]+)\.teamtailor\.com\//],
+  ['recruitee', /^([a-z0-9-]+)\.recruitee\.com\//],
+  ['bamboohr', /^([a-z0-9-]+)\.bamboohr\.com\//],
+  ['breezy', /^([a-z0-9-]+)\.breezy\.hr\//],
+  // These two can be on an address of the studio's own, and other sites have links like theirs.
+  ['teamtailor', /^([^/]+)\/jobs\/\d{5,}-/],
+  ['recruitee', /^([^/]+)\/o\/[^/]+/],
+];
+/** The board a job's link seems to be on. Only its answer says if it is (`isBoard`). */
+export function boardIn(link: string): Board | null {
+  const { host, pathname } = new URL(link);
+  for (const [system, place] of PLACES) {
+    const found = place.exec(host + pathname);
+    const slug = found?.at(-1);
+    if (slug && /^[a-z0-9][a-z0-9._-]{0,99}$/i.test(slug)) return { system, slug, region: found!.groups?.region ?? '' };
+  }
+  return null;
+}
+/** Whether an answer is a board of that system, with jobs on it. */
+export function isBoard(board: Board, body: string): boolean {
+  if (board.system === 'teamtailor' && !/xmlns:tt="https?:\/\/teamtailor\.com/.test(body)) return false;
+  try {
+    return readList(board, body).jobs.length > 0;
+  } catch {
+    return false;
+  }
 }
 
 export const askList = (board: Board, from = 0) => readers[board.system].list(board, from);

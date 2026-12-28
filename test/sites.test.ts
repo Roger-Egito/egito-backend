@@ -229,7 +229,15 @@ describe('Games Jobs Index', () => {
     const got = await read(FOLLOWED, one('old', { first_seen: FOLLOWED.until }), one('new'), one('unsure', { location: 'Oslo Office', country: 'SE', remote: false, workplace: null, posted_at: null, description_snippet: '' }), one('back', { posted_at: '2026-10-01T00:00:00Z' }));
     expect(got).toMatchObject({ used: 3, misses: [], searched: { first: FOLLOWED.first, until: '2026-12-27T06:20:00.000Z' } });
     expect(got.jobs.map(({ url, isRemote, reach }) => [url.split('/').at(-1), isRemote, reach])).toEqual([['new', true, 'open'], ['unsure', undefined, 'ask'], ['back', true, 'open']]);
-    expect(got.jobs[1]).toMatchObject({ posted: undefined, why: "Listed in Oslo Office, Sweden, and the whole post wasn't checked", warnings: [{ text: "The post wasn't checked" }] });
+    // Without a date of its own, it was posted by the day the Index found it.
+    expect(got.jobs[1]).toMatchObject({ posted: '2026-12-27T06:20:00.000Z', why: "Listed in Oslo Office, Sweden, and the whole post wasn't checked", warnings: [{ text: "The post wasn't checked" }] });
+  });
+  test('says which jobs have more to read, and gives the dates of the ones from before once', async () => {
+    const listed = [one('new'), one('plain', { source_url: 'http://tidepool.test/1' }), one('old', { first_seen: FOLLOWED.until, posted_at: null })];
+    const got = await read(FOLLOWED, ...listed);
+    expect(got.jobs.map(({ isShort, isOld, kind }) => [isShort, isOld, kind])).toEqual([[true, false, 'games'], [false, false, 'games']]);
+    expect(got.dates).toContainEqual({ url: 'https://boards.tidepool.test/old', posted: FOLLOWED.until });
+    expect((await read({ ...FOLLOWED, ...got.searched, until: FOLLOWED.until }, ...listed)).dates).toEqual([]);
   });
   test('nothing new is no problem', async () => {
     expect(await read({ ...FOLLOWED, until: '2026-12-27T06:20:00.000Z' }, one('1'))).toMatchObject({ used: 0, jobs: [], misses: [], problem: null });

@@ -12,9 +12,15 @@ export interface CompanyJob extends Listed {
   /** Who posted it, with their LinkedIn page. */
   people?: { name: string; url: string; role: string }[];
 }
+/** A job that passed the filter with only the start of its post, so the rest is read from its link (`posts.ts`). */
+export interface ShortJob extends Pick<CompanyJob, 'kind'> {
+  isShort?: boolean;
+  /** Only worth keeping when I can clearly take it. */
+  isOld?: boolean;
+}
 export interface Sorted {
   /** Whether it's remote is left out when the source doesn't say. */
-  jobs: (Omit<FoundJob, 'isRemote'> & Partial<Pick<FoundJob, 'isRemote'>> & Pick<CompanyJob, 'company' | 'seenAt' | 'people'>)[];
+  jobs: (Omit<FoundJob, 'isRemote'> & Partial<Pick<FoundJob, 'isRemote'>> & Pick<CompanyJob, 'company' | 'seenAt' | 'people'> & ShortJob)[];
   misses: (MissedJob & Pick<CompanyJob, 'company'>)[];
 }
 
@@ -23,9 +29,10 @@ export function sortJobs(found: CompanyJob[], { rules, fields }: { rules: Rules;
   const sorted: Sorted = { jobs: [], misses: [] };
   for (const job of found) {
     const { company, title, url, place, posted, edited, pay, text = '', seenAt, people } = job;
-    const verdict = judge(job, fields[company.trim().toLowerCase()] ?? job.kind ?? 'other', rules);
+    const kind = fields[company.trim().toLowerCase()] ?? job.kind;
+    const verdict = judge(job, kind ?? 'other', rules);
     if ('reason' in verdict) sorted.misses.push({ company, title, url: seenAt ?? url, place, posted, edited, ...verdict });
-    else sorted.jobs.push({ company, title, url, place, posted, edited, pay, text, seenAt, people, reach: verdict.reach, why: verdict.why, isRemote: verdict.isRemote, warnings: [...verdict.warnings, ...warned] });
+    else sorted.jobs.push({ kind, company, title, url, place, posted, edited, pay, text, seenAt, people, reach: verdict.reach, why: verdict.why, isRemote: verdict.isRemote, warnings: [...verdict.warnings, ...warned] });
   }
   return sorted;
 }

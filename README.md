@@ -429,7 +429,28 @@ read a day at a random time, so it's `job_times.is_limited`: it's only read in t
 day that had a read is over, even when the read failed. "Search now" leaves it out.
 
 The first read goes through the whole file, and the next ones only through what the Index added since
-(`searched.until`). The file only has the start of each post, so a job that depends on the rest says so.
+(`searched.until`). The file only has the start of each post, so the rest is read from the job's own link.
+A job with no date gets the day the Index found it.
+
+#### Posts that came with only the start
+
+A source that doesn't have the whole post says so (`isShort`), and the job waits in `job_unread`, outside the panel.
+`posts.ts` opens its own link, up to 10 jobs in a run and one request a second to each site. It asks the hiring
+system's public data (`one` in `boards.ts`), or reads the `JobPosting` that a page has for search engines, when its
+`robots.txt` allows that. Then the job goes through the filter again with the whole text, so Claude only rates it once.
+
+A site with a problem is tried three times. A job that can't be read whole still comes in, with a note that says so.
+LinkedIn and the other sites in `CLOSED` are never opened. When any other source has the whole post of a job that came
+in short, the job takes it from there (`discover_add`).
+
+#### Studios that are added by themselves
+
+When a source finds a job I can take at a games or AI company, and says that's what it is, the job goes to `job_leads`.
+`leads.ts` finds the studio's board from the job's link, and adds it to `job_boards` (`is_auto`) when it answers and has
+jobs. Those boards are read about once an hour, and up to 300 are added. One that was paused stays paused, and one that
+was removed isn't added again (`job_boards_removed`).
+
+A job is the same one when its links lead to the same place (`job_link`), however each source writes them.
 
 #### Following the applications
 

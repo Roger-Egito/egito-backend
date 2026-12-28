@@ -6,6 +6,7 @@
 import { date } from './boards.ts';
 import type { World } from './run.ts';
 import type { ServiceRead } from './services.ts';
+import { isReadable } from './posts.ts';
 import { type DueSite, HEADERS } from './sites.ts';
 import { type CompanyJob, type Sorted, sortJobs } from './sort.ts';
 
@@ -69,8 +70,12 @@ export async function readIndex(due: Pick<DueSite, 'searched' | 'rules' | 'field
   const { until } = due.searched;
   const sharing = new Map<string, number>();
   for (const { one: { source_url: url } } of listed) sharing.set(url, (sharing.get(url) ?? 0) + 1);
+  /** Some studios have all their jobs on one page. The end tells them apart and still opens that page. */
+  const urlOf = ({ id, source_url: url }: Indexed) => (sharing.get(url)! > 1 ? `${url}${url.includes('#') ? '&' : '#'}${encodeURIComponent(id)}` : url);
 
   const sorted: Sorted = { jobs: [], misses: [] };
+  // Until 2026-12-28 the ones with no date of their own were saved without any.
+  const dates = until && !due.searched.dated ? listed.map(({ one, seen }) => ({ url: urlOf(one), posted: date(one.posted_at) ?? seen })) : [];
   let [used, last] = [0, until ?? ''];
   for (const { one, seen } of listed) {
     if (seen > last) last = seen;
@@ -78,14 +83,14 @@ export async function readIndex(due: Pick<DueSite, 'searched' | 'rules' | 'field
     used++;
     const job: CompanyJob = {
       id: one.id,
-      // Some studios have all their jobs on one page. The end tells them apart and still opens that page.
-      url: sharing.get(one.source_url)! > 1 ? `${one.source_url}${one.source_url.includes('#') ? '&' : '#'}${encodeURIComponent(one.id)}` : one.source_url,
+      url: urlOf(one),
       company: one.company,
       title: one.title,
       kind: 'games',
       place: placeOf(one),
       remote: one.remote || undefined,
-      posted: date(one.posted_at),
+      // One with no date was posted by the day the Index found it.
+      posted: date(one.posted_at) ?? seen,
       pay: one.salary_text ?? undefined,
       text: one.description_snippet ?? '',
     };
@@ -96,10 +101,10 @@ export async function readIndex(due: Pick<DueSite, 'searched' | 'rules' | 'field
       const isRemote = found.isRemote || (one.workplace ? false : undefined);
       // The filter thinks it saw the whole post.
       const why = found.reach !== 'ask' || isRemote ? found.why : `${isRemote === false ? 'On-site' : 'Listed'} in ${job.place || 'a place it doesn\'t say'}, and the whole post wasn't checked`;
-      if (!isBefore || found.reach !== 'ask') sorted.jobs.push({ ...found, isRemote, why });
+      if (!isBefore || found.reach !== 'ask') sorted.jobs.push({ ...found, isRemote, why, isShort: isReadable(job.url), isOld: isBefore });
       else sorted.misses.push({ company: job.company, title: job.title, url: job.url, place: job.place, posted: job.posted, edited: job.edited, reason: 'place', why });
     }
   }
   const broken = records.length - listed.length;
-  return { ...sorted, used, searched: { first, until: last }, pending: [], problem: broken ? `${broken} of the ${records.length} jobs in ${GAMES_INDEX.name}'s file couldn't be read` : null, note: null };
+  return { ...sorted, used, searched: { first, until: last, dated: last }, dates, pending: [], problem: broken ? `${broken} of the ${records.length} jobs in ${GAMES_INDEX.name}'s file couldn't be read` : null, note: null };
 }

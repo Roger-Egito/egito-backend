@@ -1,14 +1,17 @@
 /**
- * Reads the job boards that are due, LinkedIn's alert emails, job sites and the services that sell posts,
- * saves the new jobs that match, starts Claude's rating of them and emails the best ones. Only the database
- * calls it (`discover_call`), with a key that it made and checks itself. The answer goes out right away, and
- * the work goes on in the background.
+ * Reads the job boards that are due, LinkedIn's alert emails, job sites, the services that sell posts and
+ * the whole posts of jobs that came with only the start. Saves the new jobs that match, adds the boards of new
+ * studios, starts Claude's rating of the jobs and emails the best ones. Only the database calls it
+ * (`discover_call`), with a key that it made and checks itself. The answer goes out right away, and the work
+ * goes on in the background.
  */
 import { createClient } from '@supabase/supabase-js';
 import { type Alert, sendAlert } from './alerts.ts';
 import type { Rules } from './filter.ts';
 import { GAMES_INDEX, readIndex } from './gamesindex.ts';
+import { findBoards, type Leads } from './leads.ts';
 import { type Inbox, type MailRead, readInbox } from './linkedin.ts';
+import { readPosts, type Unreads } from './posts.ts';
 import { type Rater, startRating } from './rater.ts';
 import { discover, type DueBoard, type Store } from './run.ts';
 import { readService, type DueService, SERVICES } from './services.ts';
@@ -70,10 +73,28 @@ async function services(key: string, start: number) {
     const site = due.via === GAMES_INDEX.via ? GAMES_INDEX : SITES[due.via];
     const world = { fetch, now: Date.now, wait };
     const until = start + LAST_SEARCH;
-    const { jobs, misses, used, searched, pending, problem, note, seen = null, posts = [], unread = [] } = await (site === GAMES_INDEX ? readIndex(due, world) : site ? readSite(due, world, until) : readService(due, world, until));
-    const added = rows<number>(await supabase.rpc('discover_service_read', { key, via: due.via, source: (site ?? SERVICES[due.via]!).name, jobs, misses, used, searched, problem, pending, note, seen, posts, unread }));
+    const { jobs, misses, used, searched, pending, problem, note, seen = null, posts = [], unread = [], dates = [] } = await (site === GAMES_INDEX ? readIndex(due, world) : site ? readSite(due, world, until) : readService(due, world, until));
+    const added = rows<number>(await supabase.rpc('discover_service_read', { key, via: due.via, source: (site ?? SERVICES[due.via]!).name, jobs, misses, used, searched, problem, pending, note, seen, posts, unread, dates }));
     console.log(JSON.stringify({ service: due.via, used, matched: jobs.length, added, again: posts.length, started: pending.length, problem, note }));
   }
+}
+
+/** The posts that their source only had the start of. */
+async function unread(key: string, start: number) {
+  const due = rows<Unreads | null>(await supabase.rpc('discover_unread', { key }));
+  if (!due) return;
+  const done = await readPosts(due, { fetch, now: Date.now, wait }, start + LAST_SEARCH);
+  const added = rows<number>(await supabase.rpc('discover_unread_read', { key, done }));
+  console.log(JSON.stringify({ posts: due.jobs.length, whole: done.filter(({ post }) => post).length, later: done.filter(({ isLater }) => isLater).length, added }));
+}
+
+/** The boards of studios that aren't on the list and have a job I can take. */
+async function studios(key: string, start: number) {
+  const due = rows<Leads | null>(await supabase.rpc('discover_leads', { key }));
+  if (!due) return;
+  const done = await findBoards(due, { fetch, now: Date.now, wait }, start + LAST_SEARCH);
+  const added = rows<number>(await supabase.rpc('discover_leads_read', { key, done }));
+  console.log(JSON.stringify({ leads: due.leads.length, boards: done.filter(({ board }) => board).length, added }));
 }
 
 Deno.serve(async (request) => {
@@ -94,7 +115,7 @@ Deno.serve(async (request) => {
   };
   const reading = discover(boards, rules, store, { fetch, now: Date.now, wait }).then((done) => console.log(JSON.stringify(done)));
   EdgeRuntime.waitUntil(
-    Promise.all([reading, linkedIn(key), services(key, start)].map((work) => work.catch((problem) => console.error(problem))))
+    Promise.all([reading, linkedIn(key), services(key, start), unread(key, start), studios(key, start)].map((work) => work.catch((problem) => console.error(problem))))
       .then(() => Promise.all([mail(key, start), rate(key)].map((work) => work.catch((problem) => console.error(problem))))),
   );
   return Response.json({ boards: boards.length }, { status: 202 });
