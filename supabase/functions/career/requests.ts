@@ -15,9 +15,12 @@ import type { Draft } from './draft.ts';
 import { changeSets, checkEdit, type Edit, type Form, formOf, type Kind, wordsIn } from './edits.ts';
 import { factNotes } from './facts.ts';
 import { copyOf, coverOf, type Copy, Games, GAMES, imgOf, newPage, type NewRow, ownCoverOf, pageOf, pictureAt, type Row, slugFrom, TAGS, titleOf, type Value, withField, wrongFields } from './games.ts';
-import { isJob, jobText } from './jobs.ts';
+import { focusText, MORE, type More } from './focus.ts';
+import { readForm } from './form.ts';
+import { isJob, jobParts, jobText } from './jobs.ts';
 import { backgroundOf, checkMade, folderOf, isMp4, mediaAt, mediaText, mediaOf, nameFrom, type Shown } from './media.ts';
 import { checkPage, tagsOf as pageTags } from './pages.ts';
+import type { Files } from './rules.ts';
 import { BACKGROUND, CVS, cvsOf, SITE, settingOf, siteProblems } from './site.ts';
 import { ATTACH, begun, commentsText, detailsText, editorOf, ENDING, howTo, IN_PORTFOLIO, itemText, listed, NOT_YET, nounOf, PANEL, proposedText, SAVING, standing, where } from './texts.ts';
 
@@ -125,6 +128,8 @@ export interface OpenRequest extends Omit<Item, 'kind'> {
   left: string | null;
   /** The text from before Claude's edits, while the request isn't finished. */
   before: string | null;
+  /** The texts the person's last words are about, and whether someone changed one since Claude did. Null when it has to be read whole. */
+  about?: { kind: Kind | 'answer'; item: string; is_changed: boolean }[] | null;
   /** What was said before, when the person answered back: Claude's answers have an outcome. */
   talk: { outcome: Outcome | null; body: string }[];
 }
@@ -255,6 +260,15 @@ function shown(request: OpenRequest & { kind: Kind | null }): string {
   ].join('\n\n');
 }
 
+/** The parts of a request that were asked for by name. */
+async function moreText(open: OpenRequest, more: More[]): Promise<string> {
+  const talk = standing(open, '');
+  if (!isJob(open)) return more.includes('conversation') ? talk.join('\n\n') : "This request isn't about a job, so there's nothing more like that. list_items and read_item show the texts.";
+  const parts = jobParts(open, more.includes('form') ? await readForm(open.job) : null);
+  const NONE: Partial<Record<More, string>> = { form: "The form's questions can't be read from here.", applications: 'There are no earlier applications like it.' };
+  return more.flatMap((part) => (part === 'conversation' ? talk : part === 'all' ? [] : parts[part].length ? parts[part] : [NONE[part]!])).join('\n\n');
+}
+
 /** What to tell the person at the end, from what was really done and not from what Claude says it did. */
 function closing(request: string, { done: all, proposed, is_for_job }: { done: Done[]; proposed: Proposed[]; is_for_job: boolean }, outcome: Outcome): string {
   const done = all.filter((action) => action.reverted_at === null);
@@ -287,7 +301,7 @@ function base64(bytes: Uint8Array): string {
 /** Said by both tools that edit a text. */
 export const expected_count = z.int().min(1).optional().describe('Only to change every place old_text is in: how many there are. With another count, nothing is saved');
 
-export function addRequestTools(server: McpServer, store: Requests, drawing = DRAWING) {
+export function addRequestTools(server: McpServer, store: Requests & Files, drawing = DRAWING) {
   const reply = (text: string) => ({ content: [{ type: 'text' as const, text }] });
   const request = z.uuid().describe('The id of the request: the one in the message that came from the panel, or the one start_request or open_job gave');
   const maybe = request.optional().describe('The id of the request, if one is open. Only looking doesn\'t need one');
@@ -475,12 +489,18 @@ export function addRequestTools(server: McpServer, store: Requests, drawing = DR
     'open_request',
     {
       title: 'Open a request',
-      description: 'Opens what someone asked for, in the admin panel or in another chat, about a CV, a page or a job: the request, where it stands, what was already done for it and what was left, and the CV, layout or game\'s page it was made on, with its open comments. Call it again to see all of that as it is now.',
-      inputSchema: z.object({ request }),
+      description: 'Opens what someone asked for, in the admin panel or in another chat, about a CV, a page or a job. Call it first when a message has the id of a request, before start. A new request comes whole. When the person wrote back about something you did, it gives only their words, what was done, the texts they mean as they are now and the rules for those, and it names what else there is. Call it again whenever they wrote back, also in the same conversation, since they may have changed the texts.',
+      inputSchema: z.object({ request, more: z.array(z.enum(MORE)).min(1).optional().describe('Only for what the answer without it names and the request really needs: "post" for the job post, "conversation" for all that was said, "answers" for all of the job\'s answers, "form" for its form\'s questions, "library" for the main CVs and the layouts, "applications" for earlier ones, or "all"') }),
       annotations: WRITES,
     },
-    async ({ request }) => {
+    async ({ request, more }) => {
       const open = await store.open(request);
+      if (more && !more.includes('all')) return reply(await moreText(open, more));
+      if (open.about && !more) {
+        const texts = open.about.flatMap(({ kind, item }) => (kind === 'answer' ? [] : [{ kind, item }]));
+        const items = await Promise.all(texts.map(async ({ kind, item }) => whole(await store.read(request, kind, item))));
+        return reply(await focusText(request, { ...open, about: open.about }, items, store));
+      }
       return reply(isJob(open) ? await jobText(request, open) : shown(await whole(open as OpenRequest & { kind: Kind | null })));
     },
   );

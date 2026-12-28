@@ -6,7 +6,8 @@ import type { PGlite } from '@electric-sql/pglite';
 import { createMcpHandler } from '@modelcontextprotocol/server';
 import { beforeAll, describe, expect, test } from 'vitest';
 import { applyEdits } from '../supabase/functions/career/edits.ts';
-import { type ContextFile, careerServer, INSTRUCTIONS, type Proposal, startPaths, type Store, TASKS } from '../supabase/functions/career/server.ts';
+import { careerServer, INSTRUCTIONS, type Proposal, type Store } from '../supabase/functions/career/server.ts';
+import { type ContextFile, rulesFor, sectionOf, startPaths, TASKS } from '../supabase/functions/career/rules.ts';
 import { searchTexts } from '../supabase/functions/career/search.ts';
 import { freshDb } from './db.ts';
 
@@ -103,7 +104,11 @@ describe('reading', () => {
     expect(text).toContain('===== Rules.md (version 1) =====\nBe honest.');
     expect(text).toContain('Keep it short.');
     expect(text).not.toContain('Made in 2024');
-    expect(text).toMatch(/Every file =====\nRules\.md\nSTART\.md\nprojects\/game\.md\nsite\/POSTS\.md/);
+    // What came whole isn't named again.
+    expect(text).toMatch(/The other files[^\n]*=====\n- in no folder: START\.md\n- projects\/: game\.md\n\n/);
+    // What has nothing to do with the task isn't there.
+    expect(text).not.toContain('`rate_jobs`');
+    expect((await call(ADMIN, 'start', { task: 'job search' })).text).not.toContain('Pictures and clips');
   });
 
   test('start says what can be changed and how to go on, by task', async () => {
@@ -137,6 +142,25 @@ describe('reading', () => {
     expect(startPaths(START, 'post')).toEqual(['Rules.md', 'site/POSTS.md']);
     expect(startPaths(START, 'job search')).toEqual(['Rules.md', 'gone.md']);
     expect(startPaths(START.replaceAll('\n', '\r\n'), 'other')).toEqual(['Rules.md']);
+  });
+
+  test('START.md can list one section of a file, which a reply reads alone', async () => {
+    const rules = '# Rules\n\nAll of them.\n\n## Answers\n\nBe short.\n\n### Long ones\n\nTwo lines.\n\n## Letters\n\nOne page.\n';
+    expect(sectionOf(rules, 'answers')).toBe('## Answers\n\nBe short.\n\n### Long ones\n\nTwo lines.');
+    expect(sectionOf(rules, 'Letters')).toBe('## Letters\n\nOne page.');
+    expect(sectionOf(rules, 'Gone')).toBeNull();
+
+    const start = '## Editing an answer\n- `a/RULES.md#Answers`\n- a/VOICE.md\n\n## Editing a letter\n- a/VOICE.md\n- `a/VOICE.md#Tone`\n- `a/RULES.md#Letters`\n';
+    const all: Record<string, string> = { 'START.md': start, 'a/RULES.md': rules, 'a/VOICE.md': 'Plain.' };
+    const files = { files: async (paths?: string[]) => (paths ?? Object.keys(all)).flatMap((path) => (path in all ? [{ path, content: all[path]!, version: 1 }] : [])) };
+    const text = (await rulesFor(files, ['answer', 'letter'])).join('\n');
+    for (const part of ['Be short.', 'One page.', 'Plain.']) expect(text.split(part)).toHaveLength(2);
+    expect(text).not.toContain('All of them.');
+    expect(text).not.toContain('call `start`');
+    // Nothing for a page, so the rules come from start.
+    expect((await rulesFor(files, ['post'])).join()).toContain('call `start` with the task "post"');
+    all['a/RULES.md'] = '# Rules\n';
+    expect((await rulesFor(files, ['answer'])).join()).toMatch(/aren't there: a\/RULES\.md#Answers[^]*`start` with the task "job search"/);
   });
 
   test('read_files says which paths are missing, and search finds lines', async () => {

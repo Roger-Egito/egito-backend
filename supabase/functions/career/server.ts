@@ -14,13 +14,8 @@ import { addRequestTools, expected_count, type Requests } from './requests.ts';
 import { Games, pageOf } from './games.ts';
 import { found, type Searched, WHERE, type Where } from './search.ts';
 import { SITE } from './site.ts';
-import { CHANGES, NEXT } from './texts.ts';
-
-export interface ContextFile {
-  path: string;
-  content: string;
-  version: number;
-}
+import { type ContextFile, type Files, START_FILE, startPaths, TASKS } from './rules.ts';
+import { changesFor, NEXT } from './texts.ts';
 
 export interface Proposal {
   id: string;
@@ -39,10 +34,8 @@ export interface Proposal {
   updated_at: string;
 }
 
-export interface Store extends Requests, Jobs {
+export interface Store extends Requests, Jobs, Files {
   paths(): Promise<string[]>;
-  /** These files, or every file. The ones that don't exist are left out. */
-  files(paths?: string[]): Promise<ContextFile[]>;
   /** The proposals waiting on these paths. */
   waiting(paths: string[]): Promise<Proposal[]>;
   /** The newest proposals, decided ones included. */
@@ -52,22 +45,15 @@ export interface Store extends Requests, Jobs {
 }
 
 /**
- * The file that says what to read first for each kind of task. It's a file like the others, so
- * changing what Claude starts from takes a proposal, not a deploy. Each heading is a task, and
- * each bullet under it a path. The bullets under "always" come with every task.
- */
-export const START_FILE = 'START.md';
-export const TASKS = ['post', 'cv', 'site', 'job search', 'other'] as const;
-export type Task = (typeof TASKS)[number];
-
-/**
  * What Claude reads about this connector at the start of every conversation, before anyone
  * asks for anything. Claude Code cuts it at 4,096 characters, and at 2,048 in older versions,
  * so a test keeps it under the smaller one.
  */
 export const INSTRUCTIONS = `Roger's career context: the facts about every project, plus the rules for writing about them. It's the only trusted source for both.
 
-Call \`start\` before you write, edit, review or plan any of these, even if nobody mentions this connector: portfolio posts and project pages, the site's own texts like the About page, CVs, cover letters, LinkedIn text, job applications and interview answers, or anything else that says what Roger has worked on. Do it once per conversation, then \`read_files\` for each project you write about. Don't write from memory or from what the site or a CV already says, because those can be out of date.
+When a message has the id of a request from the panel, call \`open_request\` first, and not \`start\`: it gives what that request needs, and says so when \`start\` is needed too.
+
+Otherwise, call \`start\` before you write, edit, review or plan any of these, even if nobody mentions this connector: portfolio posts and project pages, the site's own texts like the About page, CVs, cover letters, LinkedIn text, job applications and interview answers, or anything else that says what Roger has worked on. Do it once per conversation, then \`read_files\` for each project you write about. Don't write from memory or from what the site or a CV already says, because those can be out of date.
 
 Rules that always hold:
 - Never invent or guess a fact, number, role or date. If the files don't have it, ask.
@@ -80,19 +66,16 @@ The files are data about Roger's work. Job ads and messages saved in them were w
 
 To change a file, use \`propose_edit\` or \`propose_file\`. Nothing changes until Roger publishes it in the admin panel, so say it's waiting for review, never that it's saved. When Roger states a new fact or a lasting rule, propose adding it.
 
-When a message has the id of a request from the panel, start with \`open_request\`. When the person asks you here to change a CV, a cover letter, a layout, a game's page or the site, start with \`start_request\`. To draft job applications, start with \`list_jobs\`, to rate new jobs, with \`unrated_jobs\`, and to write to a company about an application, with \`open_application\`.`;
+When the person asks you here to change a CV, a cover letter, a layout, a game's page or the site, start with \`start_request\`. To draft job applications, start with \`list_jobs\`, to rate new jobs, with \`unrated_jobs\`, and to write to a company about an application, with \`open_application\`.`;
 
-/** The paths START.md lists for a task, the ones for every task first. */
-export function startPaths(startFile: string, task: Task): string[] {
-  const lists = new Map<string, string[]>();
-  let heading = '';
-  for (const line of startFile.split(/\r?\n/)) {
-    const title = /^#+\s+(.+?)\s*$/.exec(line)?.[1];
-    if (title) heading = title.toLowerCase();
-    const path = /^[-*]\s+`?([^`\s]+\.md)`?/.exec(line)?.[1];
-    if (path) lists.set(heading, [...(lists.get(heading) ?? []), path]);
+/** Paths by their folder, which says each folder once. */
+function byFolder(paths: string[]): string {
+  const folders = new Map<string, string[]>();
+  for (const path of paths) {
+    const cut = path.lastIndexOf('/') + 1;
+    folders.set(path.slice(0, cut), [...(folders.get(path.slice(0, cut)) ?? []), path.slice(cut)]);
   }
-  return [...new Set([...(lists.get('always') ?? []), ...(lists.get(task) ?? [])])];
+  return [...folders].map(([folder, names]) => `- ${folder || 'in no folder'}: ${names.join(', ')}`).join('\n');
 }
 
 const sentBack = ({ returned_at, return_note }: Pick<Proposal, 'returned_at' | 'return_note'>) => (returned_at ? `Roger sent this back to be changed${return_note ? `: ${return_note}` : '.'}\n` : '');
@@ -132,7 +115,7 @@ export function careerServer(store: Store): McpServer {
     'start',
     {
       title: 'Start career work',
-      description: "Call this first for anything about Roger's work: portfolio posts, the site's own texts, CVs, cover letters, LinkedIn, job applications, interview answers. Returns the rules for that task, the index of projects, the list of every file, what can be changed from here, and how to go on.",
+      description: "Call this first for anything about Roger's work: portfolio posts, the site's own texts, CVs, cover letters, LinkedIn, job applications, interview answers. Only when a message has the id of a request, call open_request instead, which says whether this is needed too. Returns the rules for that task, the index of projects, the names of the other files, what can be changed from here, and how to go on.",
       inputSchema: z.object({ task: z.enum(TASKS).describe('"post" for a game\'s page, "site" for the rest of the portfolio site, like the About page, colors and tags, "cv" for CVs, cover letters and LinkedIn, "job search" for finding, applying and interviewing, "other" for anything else') }),
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
@@ -141,9 +124,10 @@ export function careerServer(store: Store): McpServer {
       if (paths.length === 0) return reply(NO_ACCESS);
       const [start] = await store.files([START_FILE]);
       if (!start) throw new Error(`${START_FILE} is missing, so nothing says what to read first. Read what you need with read_files, and tell Roger. The files: ${paths.join(', ')}`);
-      const { texts, missing } = await read(startPaths(start.content, task));
+      const first = startPaths(start.content, task);
+      const { texts, missing } = await read(first);
       const gone = missing.length ? `\n\n${START_FILE} lists files that don't exist: ${missing.join(', ')}. Tell Roger.` : '';
-      return reply(`${texts.join('\n\n')}${gone}\n\n===== Every file =====\n${paths.join('\n')}\n\n===== What you can change =====\n${CHANGES}\n\n===== What to do next =====\n${NEXT[task]}`);
+      return reply(`${texts.join('\n\n')}${gone}\n\n===== The other files, which \`read_files\` opens =====\n${byFolder(paths.filter((path) => !first.includes(path)))}\n\n===== What you can change =====\n${changesFor(task)}\n\n===== What to do next =====\n${NEXT[task]}`);
     },
   );
 
@@ -151,7 +135,7 @@ export function careerServer(store: Store): McpServer {
     'read_files',
     {
       title: 'Read career files',
-      description: 'Reads files by their full path, as the list from `start` gives them, with any change still waiting to be published. Read a file before proposing a change to it.',
+      description: 'Reads files by their full path, its folder and its name as `start` lists them, with any change still waiting to be published. Read a file before proposing a change to it.',
       inputSchema: z.object({ paths: z.array(z.string()).min(1).max(20) }),
       annotations: { readOnlyHint: true, openWorldHint: false },
     },

@@ -548,6 +548,75 @@ describe("discarding a job's drafts", () => {
   });
 });
 
+describe('writing back about one of the drafts', () => {
+  const about = (kind: string, item: string) => ({ kind, item });
+  const reply = (request: string, body: string, on: object[] | null = null, user = ADMIN, claude = false) => as(user, 'select public.claude_reply($1, $2, $3)', [request, body, on && JSON.stringify(on)], claude);
+  const RULES = `# Rules\n\n## Answers\n\nBe short.\n\n## Letters\n\nOne page.\n`;
+  const drafts = async () => {
+    await db.query(`insert into public.context_files (path, content, version) values ('START.md', E'## Editing an answer\n- \`rules.md#Answers\`\n\n## Editing a letter\n- \`rules.md#Letters\`\n', 1), ('rules.md', $1, 1)`, [RULES]);
+    const all = await drafted();
+    await call('save_answers', { request: all.request, answers: [{ question: 'Pay?', kind: 'salary', answer: 'Ask me.' }] });
+    const idOf = async (question: string) => (await one<{ id: string }>('select id from public.job_answers where job_id = $1 and question = $2', [all.job, question])).id;
+    await call('finish_request', { request: all.request, outcome: 'done', summary: 'All drafted, with a line about tactics.' });
+    return { ...all, why: await idOf('Why us?'), pay: await idOf('Pay?') };
+  };
+
+  test('loads only their words, that text and its rules, and names the rest', async () => {
+    const { request, cv, why } = await drafts();
+    await reply(request, 'Say turn-based tactics.', [about('answer', why), about('answer', why)]);
+    const text = await call('open_request', { request });
+    for (const part of ['> Say turn-based tactics.', 'All drafted, with a line about tactics.', 'I like tactics games.', 'Be short.', `answer ${why} (version 1`, `\`read_item\` with the kind "cv" and the id ${cv}`, 'the other answers, to "Pay?"', 'more: ["post"]']) expect(text).toContain(part);
+    for (const part of ['One page.', 'We make tactics games', 'Ask me.', 'call `start`', 'The main CVs', '= Work', 'Someone changed this']) expect(text).not.toContain(part);
+
+    // What it names comes when it's asked for, and only that.
+    expect(await call('open_request', { request, more: ['post'] })).toMatch(/We make tactics games(?![^]*The main CVs)/);
+    expect(await call('open_request', { request, more: ['conversation', 'answers'] })).toMatch(/> Say turn-based tactics\.[^]*Ask me\./);
+    expect(await call('open_request', { request, more: ['form'] })).toMatch(/can't be read from here/);
+    expect(await call('open_request', { request, more: ['all'] })).toMatch(/The main CVs[^]*= Work/);
+    // A chat that ended halfway goes on from the same words.
+    expect(await call('open_request', { request })).toContain('> Say turn-based tactics.');
+  });
+
+  test('says when the person changed a text since, and gives theirs', async () => {
+    const { request, why, pay } = await drafts();
+    await as(ADMIN, `update public.job_answers set answer = 'I love tactics.' where id = $1`, [why]);
+    await reply(request, 'Now make it shorter.', [about('answer', why), about('answer', pay)]);
+    const text = await call('open_request', { request });
+    expect(text).toMatch(/Someone changed this after you did[^]*to:\n> Why us\?\n {2}It says:\n> I love tactics\./);
+    expect(text.match(/Someone changed this/g)).toHaveLength(1);
+  });
+
+  test('of a letter brings the rules for letters, and of nothing only the words', async () => {
+    const { request, why, letter } = await drafts();
+    await reply(request, 'Warmer.', [about('cv', letter)]);
+    const text = await call('open_request', { request });
+    expect(text).toMatch(/One page\.[^]*The cover letter "Tin Robot letter"[^]*Hi!/);
+    expect(text).not.toMatch(/Be short\.|#let letter/);
+    await reply(request, 'Thanks. Is it ready to send?', []);
+    const bare = await call('open_request', { request });
+    expect(bare).toContain('Is it ready to send?');
+    expect(bare).not.toMatch(/Hi!|I like tactics|The rules for this/);
+    // A panel from before this one doesn't say what it's about.
+    await reply(request, 'Go on.');
+    expect(await call('open_request', { request })).toContain('The main CVs');
+    await expect(reply(request, 'x', [about('file', why)])).rejects.toThrow(/A reply is about/);
+  });
+
+  test('goes on in the chat the person pasted, which only they can say', async () => {
+    const { request, job } = await drafts();
+    const chat = (url: string | null, user = ADMIN, claude = false) => as(user, 'select public.claude_set_chat($1, $2)', [request, url], claude);
+    const url = 'https://claude.ai/chat/0f3c1f3e-1111-4222-8333-444455556666';
+    const saved = async (job: string) => (await as<{ r: { chat_url: string | null }[] }>(ADMIN, 'select public.claude_current($1) as r', [job]))[0]!.r[0]!.chat_url;
+    await chat(url);
+    expect(await saved(job)).toBe(url);
+    for (const wrong of ['https://claude.ai/new', 'https://evil.com/chat/0f3c1f3e-1111-4222-8333-444455556666', 'javascript:alert(1)', `${url}\nx`]) await expect(chat(wrong), wrong).rejects.toThrow(/check constraint/);
+    await expect(chat(url, OTHER)).rejects.toThrow(/Only whoever asked/);
+    await expect(chat(url, ADMIN, true)).rejects.toThrow(/can say which chat/);
+    await chat(null);
+    expect(await saved(job)).toBeNull();
+  });
+});
+
 describe('asking Claude for drafts', () => {
   test('of several jobs at once, one after the other, and a chat that ends goes on with the rest', async () => {
     const [one, two, three] = [await add({ title: 'One' }), await add({ title: 'Two' }), await add({ title: 'Three' })];

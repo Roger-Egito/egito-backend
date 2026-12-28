@@ -14,7 +14,8 @@ import type { Draft } from './draft.ts';
 import type { Row } from './games.ts';
 import type { Application, FoundJobs, Jobs, PastAnswer, SavedAnswer, WaitingJob } from './jobs.ts';
 import type { Begun, DocumentText, Done, Drawn, Item, MadePdf, OpenRequest, Proposed, SentFile } from './requests.ts';
-import type { ContextFile, Proposal, Store } from './server.ts';
+import type { ContextFile } from './rules.ts';
+import type { Proposal, Store } from './server.ts';
 import { WAITS } from './texts.ts';
 
 /** What the database says when something needs a person's yes first. Its detail is what to ask for. */

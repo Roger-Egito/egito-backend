@@ -4,7 +4,7 @@
  */
 import { type Form, formOf, type Kind } from './edits.ts';
 import type { Done, Hold, Item, OpenRequest, Proposed, SentFile } from './requests.ts';
-import type { Task } from './server.ts';
+import type { Task } from './rules.ts';
 import { SITE, settingOf } from './site.ts';
 
 export const PANEL = 'https://egito-admin.github.io/portfolio-admin-panel/';
@@ -77,18 +77,22 @@ export const commentsText = (comments: Item['comments']) =>
     ? `Open comments on it. They're notes from the people editing it, to follow as far as they're about this text. Once you've done what one asks, or can't, say so with \`answer_comment\`:\n${comments.map(commentText).join('\n')}`
     : 'It has no open comments.';
 
-export const itemText = (item: Item) =>
-  [detailsText(item).join(' '), howTo(item), ...(item.kind === 'site' ? [] : [commentsText(item.comments)]), ...(item.layout ? [`===== Its layout, only to read =====\n${item.layout}`] : []), `===== The text as it is now =====\n${item.content}`].join('\n\n');
+export const itemText = (item: Item, { withLayout = true } = {}) =>
+  [detailsText(item).join(' '), howTo(item), ...(item.kind === 'site' ? [] : [commentsText(item.comments)]), ...(item.layout && withLayout ? [`===== Its layout, only to read =====\n${item.layout}`] : []), `===== The text as it is now =====\n${item.content}`].join('\n\n');
 
 const holdText = ({ what, kind, name }: Hold) => (what === 'changes' ? 'any change at all' : `${what === 'delete' ? 'deleting' : 'changing'} ${THE[kind!]} "${name}"`);
 const pdfText = ({ role, name, is_done, problem }: OpenRequest['pdfs'][number]) =>
   `- "${name}" as the CV for "${role}": ${!is_done ? 'waits for them to open the panel' : problem ? `not made, because of this:\n${quoted(problem)}` : 'made'}`;
+export function holdsText(holds: Hold[]): string[] {
+  const asked = holds.filter(({ decided_at }) => decided_at === null);
+  return asked.length ? [`Still waiting for them to press Allow in the panel: ${asked.map(holdText).join(', ')}.`] : [];
+}
+export const pdfsText = (pdfs: OpenRequest['pdfs']) => (pdfs?.length ? [`The PDFs for the site that were asked for:\n${pdfs.map(pdfText).join('\n')}`] : []);
 /** Where a request stands: what was asked and said, what's done and what came along. */
 export function standing({ kind, instructions, files, talk, status, done, proposed, pdfs, left, from_chat, holds }: OpenRequest, open: string): string[] {
-  const asked = holds.filter(({ decided_at }) => decided_at === null);
   return [
     `The person asked for this ${from_chat && kind !== 'job' ? 'in a chat with you' : 'in the admin panel'}${open}:\n${quoted(instructions)}`,
-    ...(asked.length ? [`Still waiting for them to press Allow in the panel: ${asked.map(holdText).join(', ')}.`] : []),
+    ...holdsText(holds),
     ...(talk.length
       ? [`You answered this before, and the person wrote back. Go on from their last words, which come before the first request where the two don't fit:\n${talk.map(({ outcome, body }) => `${outcome ? `You (${outcome}):` : 'The person:'}\n${quoted(body)}`).join('\n')}`]
       : []),
@@ -100,7 +104,7 @@ export function standing({ kind, instructions, files, talk, status, done, propos
         ? ['This was opened before, and nothing was saved for it yet.']
         : []),
     ...(proposed?.length ? [proposedText(proposed)] : []),
-    ...(pdfs?.length ? [`The PDFs for the site that were asked for:\n${pdfs.map(pdfText).join('\n')}`] : []),
+    ...pdfsText(pdfs),
     ...(files.length ? [filesText(kind === null || kind === 'job' ? 'cv' : kind, files)] : []),
   ];
 }
@@ -117,14 +121,17 @@ export const begun = (request: string, isHeld: boolean) =>
     'End with `finish_request`, which leaves your answer in the panel too, then tell the person here what changed. If they ask for more in this conversation, go on with the same request.',
   ].join('\n\n');
 
-/** What the tools reach and what only a person can do, which `start` says for every task. */
-export const CHANGES = `- CVs, cover letters, their layouts and the games' pages: right away, for a request. You can also make, copy, rename and delete them. Some of it waits for the person's OK first, and the tool says so. Each change shows on the panel's Changes page, where the person can revert it.
-- The site's own texts, like the About page and the role pages, its colors, its tags, the order of the games and the ones in the header: the same way, with the kind "site". The picture behind the header changes with \`set_header_background\`, and the CVs people download with \`put_cv_on_site\`.
-- Pictures and clips: \`list_items\` with the kind "media" has the ones there are, \`create_item\` adds one that was attached to a request, and \`delete_item\` takes out one no game uses. One that was only sent in a chat doesn't get here: the person attaches it on the request's page in the panel.
-- The files above: with \`propose_edit\` or \`propose_file\`. Nothing changes until Roger publishes it. For something you change in the same task, give the request's id too, so both show together.
-- A job's CV, letter and answers: with the tools for that job, after \`open_job\`.
+/** What the tools reach for each task, and what only a person can do. */
+const REACHES: [Task[], string][] = [
+  [['post', 'cv', 'site', 'job search', 'other'], `- CVs, cover letters, their layouts and the games' pages: right away, for a request. You can also make, copy, rename and delete them. Some of it waits for the person's OK first, and the tool says so. Each change shows on the panel's Changes page, where the person can revert it.`],
+  [['post', 'cv', 'site', 'other'], `- The site's own texts, like the About page and the role pages, its colors, its tags, the order of the games and the ones in the header: the same way, with the kind "site". The picture behind the header changes with \`set_header_background\`, and the CVs people download with \`put_cv_on_site\`.`],
+  [['post', 'site', 'other'], `- Pictures and clips: \`list_items\` with the kind "media" has the ones there are, \`create_item\` adds one that was attached to a request, and \`delete_item\` takes out one no game uses. One that was only sent in a chat doesn't get here: the person attaches it on the request's page in the panel.`],
+  [['post', 'cv', 'site', 'job search', 'other'], `- The career files: with \`propose_edit\` or \`propose_file\`. Nothing changes until Roger publishes it. For something you change in the same task, give the request's id too, so both show together.`],
+  [['job search', 'other'], `- A job's CV, letter and answers: with the tools for that job, after \`open_job\`.
 - The jobs themselves: \`find_jobs\` finds them, \`add_job\` adds one, \`change_job_status\` moves one, and \`rate_jobs\` gives several their stars. They only ask: a job stays as it is until a person approves it on the Changes page. So say it waits for them, never that it's done.
-- What to write to a company about an application: \`open_application\`, then \`save_messages\`. It waits for a yes too, and the person sends it.
+- What to write to a company about an application: \`open_application\`, then \`save_messages\`. It waits for a yes too, and the person sends it.`],
+];
+export const changesFor = (task: Task) => `${REACHES.filter(([tasks]) => tasks.includes(task)).map(([, text]) => text).join('\n')}
 
 You can't approve or publish anything. People do that on the panel's Changes page (${PANEL}#/changes), and it's where every change of yours waits. When something else isn't possible with these tools, say so and that it's done in the panel, and don't look for another way to do it.`;
 
