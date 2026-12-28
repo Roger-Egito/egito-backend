@@ -26,7 +26,7 @@ function doPost(event) {
 }
 
 function send({ to, subject, text, html }) {
-  MailApp.sendEmail({ to: to.join(','), subject, body: text, htmlBody: html, name: 'Job alerts' });
+  MailApp.sendEmail({ to: to.join(','), subject, body: text, htmlBody: html, name: 'Egito Job alerts' });
   return { sent: true };
 }
 
