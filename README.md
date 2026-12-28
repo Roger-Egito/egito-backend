@@ -332,6 +332,12 @@ npx supabase db query --remote -f <the private file with the boards, the rules a
 
 Nothing is read until that file is loaded, once. After that, the panel's Jobs page changes all of it.
 
+#### Jobs that are rejected by themselves
+
+`job_reject_by_rule` runs with the schedule, before anything is rated or sent. It moves two kinds of new jobs to Rejected:
+an on-site one abroad whose whole post was read and doesn't mention a visa or a work permit ("The place or the visa"), and
+any post older than a month ("Too old"). It skips favorites, what a person added or works on, and what was put back.
+
 #### When each source is read
 
 `job_times` has a row for each source: the studios' boards, LinkedIn's emails and each service. All times

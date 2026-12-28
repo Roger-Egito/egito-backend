@@ -228,6 +228,65 @@ describe('the database', () => {
     expect(key).toMatch(/^[0-9a-f]{64}$/);
     expect((await db.query('select jobname, schedule from cron.job where jobname in (\'discover-jobs\', \'forget-old-runs\') order by jobname')).rows).toEqual([{ jobname: 'discover-jobs', schedule: '*/2 * * * *' }, { jobname: 'forget-old-runs', schedule: '17 4 * * *' }]);
   });
+  describe('the jobs that are rejected by themselves', () => {
+    const POST = 'We make games about boats and the people who sail them. '.repeat(5);
+    const VISA = 'The place or the visa';
+    let made = 0;
+    const add = async (over: Record<string, unknown> = {}) => {
+      const job = { lane: 'board', company: 'Tidepool', title: 'Tester', url: `https://jobs.test/rule-${++made}`, location: 'Oslo', description: POST, reach: 'ask', is_remote: false, blockers: '[]', added_by: null, ...over };
+      return (await one<{ id: string }>(`insert into public.jobs (${Object.keys(job).join(', ')}) values (${Object.keys(job).map((_, at) => `$${at + 1}`).join(', ')}) returning id`, Object.values(job))).id;
+    };
+    const sweep = () => db.exec('select public.discover_start()');
+    const why = async (id: string) => {
+      const { status, status_note } = await one<{ status: string; status_note: string }>('select status, status_note from public.jobs where id = $1', [id]);
+      return status === 'skipped' ? status_note : status;
+    };
+    const ago = (days: number) => new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString();
+
+    test.each<[string, Record<string, unknown>, string]>([
+      ['on-site with no word about a visa', {}, VISA],
+      ['on-site, and it mentions a visa', { description: `${POST}Ask us about your visa.` }, 'new'],
+      ['on-site, and it mentions a work permit', { description: `${POST}A work permit can take 3 months.` }, 'new'],
+      ['on-site, and it helps with the move', { reach: 'helps' }, 'new'],
+      ['on-site at home', { reach: 'open' }, 'new'],
+      ['remote, but listed in another country', { is_remote: true }, 'new'],
+      ['nobody knows if it is remote', { is_remote: null }, 'new'],
+      ['with no place', { location: '' }, 'new'],
+      ['only the start of the post was read', { description: 'We make games.' }, 'new'],
+      ['a source that says it did not have the whole post', { blockers: '[{"text": "The post wasn\'t checked", "level": "low"}]' }, 'new'],
+      ['posted over a month ago', { reach: 'open', posted_at: ago(32) }, 'Too old'],
+      ['posted less than a month ago', { reach: 'open', posted_at: ago(27) }, 'new'],
+      ['with no date, found over a month ago', { reach: 'open', found_at: ago(32) }, 'Too old'],
+      ['old and edited since', { reach: 'open', posted_at: ago(32), edited_at: ago(1) }, 'Too old'],
+      ['a favorite', { is_favorite: true, posted_at: ago(32) }, 'new'],
+      ['added by a person', { added_by: OWNER, posted_at: ago(32) }, 'new'],
+    ])('%s', async (_, over, expected) => {
+      const id = await add(over);
+      await sweep();
+      expect(await why(id)).toBe(expected);
+    });
+    test('says why, by nobody, and a job that is put back stays', async () => {
+      const id = await add({ posted_at: ago(32) });
+      await sweep();
+      expect(await runAs(db, OWNER, 'select rejected_by, status_note from public.job_facts where id = $1', [id])).toEqual([{ rejected_by: null, status_note: VISA }]);
+      await runAs(db, OWNER, `select public.job_set_status($1, 'new', 'skipped')`, [id]);
+      await sweep();
+      expect(await why(id)).toBe('new');
+    });
+    test('leaves alone what someone works on, or what Claude proposed about it', async () => {
+      const [asked, sent, helped, free] = [await add(), await add({ title: 'Writer' }), await add({ title: 'Artist' }), await add({ title: 'Producer' })];
+      await db.query(`insert into public.claude_requests (job_id, asked_by, instructions) values ($1, $2, 'Draft it')`, [asked, OWNER]);
+      await db.query(`insert into public.job_proposals (what, job_id, seen, data, author) values ('status', $1, 'new', '{"status": "applied"}', $3), ('fit', $2, 'new', '{"fit": 4, "reach": "helps"}', $3)`, [sent, helped, OWNER]);
+      await sweep();
+      expect(await Promise.all([asked, sent, helped, free].map(why))).toEqual(['new', 'new', 'new', VISA]);
+    });
+    test('is over before anything is rated', async () => {
+      await add();
+      await sweep();
+      expect(await one('select count(*)::int as n from public.job_unrated()')).toEqual({ n: 0 });
+      await expect(runAs(db, OWNER, 'select public.job_reject_by_rule()')).rejects.toThrow('permission denied');
+    });
+  });
   test('hands out a new board at once, and then once for each run of the day', async () => {
     const { boards } = await claim();
     expect(boards.map(({ name, isNew }) => [name, isNew]).sort()).toEqual([['Driftwood', true], ['Tidepool', true]]);
