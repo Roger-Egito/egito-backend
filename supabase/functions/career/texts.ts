@@ -18,7 +18,7 @@ export const IN_PORTFOLIO = { picture: 'portfolio/picture', clip: 'portfolio/cli
 export const isInPortfolio = ({ type }: Pick<SentFile, 'type'>) => Object.values(IN_PORTFOLIO).includes(type);
 
 export const editorOf = (kind: Kind | 'media' | 'pdf', id: string) => `${PANEL}#/${kind === 'site' ? settingOf(id).page : kind === 'media' ? 'media' : kind === 'pdf' ? 'site?cvs' : `${kind === 'post' ? 'games' : 'cvs'}/${id}`}`;
-export const where = (isForJob: boolean | undefined) => (isForJob ? 'in the admin panel, with the other files of its job' : 'in the admin panel, on the Changes page');
+export const where = (isForJob: boolean | undefined) => (isForJob ? 'in the admin panel, on its job\'s card in Changes' : 'in the admin panel, on the Changes page');
 const requestPage = (request: string) => `${PANEL}#/claude/${request}`;
 export const WAITS = (request: string) => `It waits for them now, on the Changes page and here: ${requestPage(request)}. Tell them in a few words what you want to do and why, with that link, and that they press Allow there. Do it again, the same way, once they say they did. Go on with anything else they asked for meanwhile.`;
 /** How a file gets to a request, since one that's only in the chat can't be read from here. */

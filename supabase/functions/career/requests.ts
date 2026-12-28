@@ -130,6 +130,8 @@ export interface OpenRequest extends Omit<Item, 'kind'> {
   before: string | null;
   /** The texts the person's last words are about, and whether someone changed one since Claude did. Null when it has to be read whole. */
   about?: { kind: Kind | 'answer'; item: string; is_changed: boolean }[] | null;
+  /** For a request about one answer to a job's form, that answer, which is all it can save. */
+  answer_id?: string | null;
   /** What was said before, when the person answered back: Claude's answers have an outcome. */
   talk: { outcome: Outcome | null; body: string }[];
 }
@@ -276,7 +278,7 @@ function closing(request: string, { done: all, proposed, is_for_job }: { done: D
   const said = outcome === 'question' ? 'Your question' : 'Your answer';
   const items = [...new Map(done.filter(({ action }) => action !== 'delete').map((action) => [action.item, action])).values()];
   return [
-    `Finished. ${said} is in the panel, ${isForJob ? "in the job's window on the Jobs page" : 'over the text and on the Changes page'}, until the person closes it.${outcome === 'blocked' || outcome === 'question' ? ' They can answer there, and that comes to you when they open the request again.' : ''}`,
+    `Finished. ${said} is in the panel, ${isForJob ? "on the job's card in Changes and in the job's window on the Jobs page" : 'over the text and on the Changes page'}, until the person closes it.${outcome === 'blocked' || outcome === 'question' ? ' They can answer there, and that comes to you when they open the request again.' : ''}`,
     ...(proposed.length ? [proposedText(proposed)] : []),
     done.length
       ? `This is all that was saved for this request:\n${listed(done)}\nTell the person, in a few words of your own, what changed, that it's ${where(isForJob)} and waits there for them to review it. Don't say you did anything that isn't in that list. ${NOT_YET}`
@@ -489,14 +491,14 @@ export function addRequestTools(server: McpServer, store: Requests & Files, draw
     'open_request',
     {
       title: 'Open a request',
-      description: 'Opens what someone asked for, in the admin panel or in another chat, about a CV, a page or a job. Call it first when a message has the id of a request, before start. A new request comes whole. When the person wrote back about something you did, it gives only their words, what was done, the texts they mean as they are now and the rules for those, and it names what else there is. Call it again whenever they wrote back, also in the same conversation, since they may have changed the texts.',
+      description: 'Opens what someone asked for, in the admin panel or in another chat, about a CV, a page or a job. Call it first when a message has the id of a request, before start. A new request comes whole. For one answer to a form, or when the person wrote back about something you did, it gives only their words, what was done, the texts they mean as they are now and the rules for those, and it names what else there is. Call it again whenever they wrote back, also in the same conversation, since they may have changed the texts.',
       inputSchema: z.object({ request, more: z.array(z.enum(MORE)).min(1).optional().describe('Only for what the answer without it names and the request really needs: "post" for the job post, "conversation" for all that was said, "answers" for all of the job\'s answers, "form" for its form\'s questions, "library" for the main CVs and the layouts, "applications" for earlier ones, or "all"') }),
       annotations: WRITES,
     },
     async ({ request, more }) => {
       const open = await store.open(request);
       if (more && !more.includes('all')) return reply(await moreText(open, more));
-      if (open.about && !more) {
+      if (open.about && (!more || open.answer_id)) {
         const texts = open.about.flatMap(({ kind, item }) => (kind === 'answer' ? [] : [{ kind, item }]));
         const items = await Promise.all(texts.map(async ({ kind, item }) => whole(await store.read(request, kind, item))));
         return reply(await focusText(request, { ...open, about: open.about }, items, store));

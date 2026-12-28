@@ -27,6 +27,7 @@ in the other.
 | `supabase/migrations/*_claude_site.sql` | What Claude can do with the site's settings and pictures, and which request a context proposal came from |
 | `supabase/migrations/*_claude_media.sql` | Clips and larger pictures for Claude, deleting media, the header's picture, and the CV PDFs it asks for |
 | `supabase/migrations/*_claude_replies.sql` | Which texts a reply to Claude is about, and the chat a request goes on in |
+| `supabase/migrations/*_claude_one_answer.sql` | Requests about one answer to a job's form, and which applications to review in Changes |
 | `supabase/migrations/*_job_proposals.sql` | What Claude wants to change about a job, which waits in Changes until a person approves it |
 | `supabase/migrations/*_job_discovery.sql` | The job boards to read, what counts as a match, and the schedule that starts the reading |
 | `supabase/migrations/*_job_alerts.sql` | Who gets an email about new jobs, and what goes in the next one |
@@ -210,6 +211,8 @@ small copy of it if it's a picture.
 - **Replies:** the panel says which texts a reply is about (`claude_messages.about`), and `open_request`
   gives only those, the person's words, a summary and the rules for them (`focus.ts`). The rest is named, with
   how to open it. The rules come from the "Editing" lists in `START.md`, which can name one section of a file (`rules.ts`).
+- **One answer:** a request made with `job_ask_answer` has an `answer_id`. It opens with only that answer, and
+  `claude_check_scope` refuses to save anything else for it.
 - **Checks:** each save answers with the words to avoid in the whole text, the page count and the
   compile errors. The Typst compiler doesn't fit in an Edge Function, so an open panel draws the CV
   and reports back (`claude_checks`). The save waits up to 12 seconds for that, and says "Not

@@ -581,7 +581,7 @@ export function addJobTools(server: McpServer, store: Requests & Jobs) {
       if (problems.length) throw new Error(`Nothing was saved:\n${problems.map((problem) => `- ${problem}`).join('\n')}`);
       const saved = await store.saveAnswers(request, answers, left_to_do);
       const notes = saved.flatMap(({ id, version, question, saved: isSaved, max_length, answer: now }, index) => {
-        if (!isSaved) return [`- NOT saved, because someone changed it: ${question} (id ${id}). It's at version ${version} and says now:\n${quoted(now || '(nothing)')}`];
+        if (!isSaved) return [`- NOT saved, because someone changed it: ${question} (id ${id}). It's at version ${version} and says now:\n${quoted(now || '(nothing)')}\n  That's theirs, so it's the text to start from. Make only the change that was asked for in it, and never put an older one back.`];
         const text = answers[index]!.answer ?? '';
         const look = [...checkEdit('text', '', text, lists).look, ...factNotes(text, sources), ...(max_length && text.length > max_length ? [`It has ${text.length} characters and the form takes ${max_length}. Shorten it.`] : [])];
         return [`- saved: ${question} (id ${id}, version ${version})`, ...look.map((note) => `  ${note}`)];

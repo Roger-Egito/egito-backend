@@ -617,6 +617,136 @@ describe('writing back about one of the drafts', () => {
   });
 });
 
+describe('asking about one answer', () => {
+  const askAnswer = async (answer: string, words = 'Shorter.', user = ADMIN, claude = false) => (await as<{ r: string }>(user, 'select public.job_ask_answer($1, $2) as r', [answer, words], claude))[0]!.r;
+  const reviews = async (user = ADMIN) => (await as<{ r: string[] }>(user, 'select public.job_reviews() as r'))[0]!.r;
+  const textOf = async (id: string) => (await one<{ answer: string; version: number }>('select answer, version from public.job_answers where id = $1', [id]));
+  const two = async () => {
+    const all = await drafted();
+    const pay = await answer(all.job, 'Pay?', 'Ask me.');
+    const { id: why } = await one<{ id: string }>(`select id from public.job_answers where job_id = $1 and question = 'Why us?'`, [all.job]);
+    return { ...all, why, pay };
+  };
+
+  test('loads that answer, and saves nothing but that one', async () => {
+    const { job, cv, why, pay } = await two();
+    const request = await askAnswer(why);
+    const text = await call('open_request', { request });
+    for (const part of ["It's about one answer to its form", 'What they ask for:\n> Shorter.', 'I like tactics games.', `answer ${why} (version 1`]) expect(text).toContain(part);
+    for (const part of ['wrote back', 'Ask me.', 'We make tactics games', 'more: ["all"]', 'The main CVs']) expect(text).not.toContain(part);
+    // Asking for all of it still gives only this.
+    expect(await call('open_request', { request, more: ['all'] })).toBe(text);
+
+    const refused = /can only save that one/;
+    await expect(call('save_answers', { request, answers: [{ id: pay, version: 1, answer: 'A lot.' }] })).rejects.toThrow(refused);
+    await expect(call('save_answers', { request, answers: [{ id: pay, version: 1, needs_input: 'How much?' }] })).rejects.toThrow(refused);
+    await expect(call('save_answers', { request, answers: [{ id: why, version: 1, answer: 'Tactics.' }, { id: pay, version: 1, answer: 'A lot.' }] })).rejects.toThrow(refused);
+    await expect(call('save_answers', { request, answers: [{ question: 'New?', kind: 'other', answer: 'Yes.' }] })).rejects.toThrow(refused);
+    await expect(call('save_edit', { request, kind: 'cv', id: cv, edits: [{ old_text: 'Led 3 programmers.', new_text: 'Led 9.' }] })).rejects.toThrow(refused);
+    await expect(call('duplicate_item', { request, kind: 'cv', id: main, name: 'Another' })).rejects.toThrow();
+    await expect(call('create_item', { request, kind: 'cv', name: 'Text', content: 'Hi', details: { text_only: true } })).rejects.toThrow();
+    await expect(call('save_fit', { request, fit: 5, notes: 'All of it.' })).rejects.toThrow(refused);
+    await expect(call('delete_item', { request, kind: 'cv', id: cv })).rejects.toThrow(refused);
+    await expect(as(ADMIN, `select public.context_propose('a.md', 0, 'x', 'why', 0, $1)`, [request], true)).rejects.toThrow(refused);
+    expect([await textOf(why), await textOf(pay)]).toEqual([{ answer: 'I like tactics games.', version: 1 }, { answer: 'Ask me.', version: 1 }]);
+
+    await call('save_answers', { request, answers: [{ id: why, version: 1, answer: 'I like tactics.' }] });
+    expect(await call('finish_request', { request, outcome: 'done', summary: 'Shorter now.' })).toMatch(/on the job's card in Changes/);
+    expect(await textOf(why)).toEqual({ answer: 'I like tactics.', version: 2 });
+    expect(await reviews()).toEqual([job]);
+  });
+
+  test('starts from what the person wrote, and never saves over it', async () => {
+    const { why } = await two();
+    await as(ADMIN, `update public.job_answers set answer = 'I love tactics games.' where id = $1`, [why]);
+    const request = await askAnswer(why, 'Fix the grammar.');
+    expect(await call('open_request', { request })).toMatch(/Someone changed this after you did[^]*version 2[^]*> I love tactics games\./);
+    // They go on writing while Claude thinks.
+    await as(ADMIN, `update public.job_answers set answer = 'I really love tactics games.' where id = $1`, [why]);
+    const said = await call('save_answers', { request, answers: [{ id: why, version: 2, answer: 'I like tactics games.' }] });
+    expect(said).toMatch(/NOT saved[^]*version 3[^]*> I really love tactics games\.[^]*never put an older one back/);
+    expect(await textOf(why)).toEqual({ answer: 'I really love tactics games.', version: 3 });
+  });
+
+  test('a deleted answer leaves its request with nothing to save', async () => {
+    const { why, pay } = await two();
+    const request = await askAnswer(why);
+    await as(ADMIN, 'delete from public.job_answers where id = $1', [why]);
+    await expect(call('open_request', { request })).rejects.toThrow(/was deleted/);
+    await expect(call('save_answers', { request, answers: [{ id: pay, version: 1, answer: 'A lot.' }] })).rejects.toThrow(/can only save that one/);
+  });
+
+  test('works beside a request about another answer, but not about the same or the whole job', async () => {
+    const { job, why, pay } = await two();
+    const first = await askAnswer(why);
+    await call('open_request', { request: first });
+    const second = await askAnswer(pay);
+    await call('open_request', { request: second });
+    await call('save_answers', { request: first, answers: [{ id: why, version: 1, answer: 'Tactics.' }] });
+    await expect(askAnswer(why)).rejects.toThrow(/working on this right now/);
+    await expect(call('open_job', { job, instructions: 'Again.' })).rejects.toThrow(/right now/);
+    await expect(askDrafts([job])).rejects.toThrow(/right now/);
+    for (const request of [first, second]) await call('finish_request', { request, outcome: 'done', summary: 'Done.' });
+    // The same answer again takes the place of one that nobody opened, and drafts don't wait on either.
+    const old = await askAnswer(why);
+    const next = await askAnswer(why, 'Longer.');
+    await expect(call('open_request', { request: old })).rejects.toThrow(/stopped/);
+    expect(await call('list_jobs')).toMatch(/^No job is waiting/);
+    await askDrafts([job]);
+    expect(await call('open_request', { request: next })).toContain('> Longer.');
+  });
+
+  test("isn't for a connected app, an editor or a job that was sent", async () => {
+    const { job, why } = await two();
+    await expect(askAnswer(why, 'x', ADMIN, true)).rejects.toThrow(/Only a person/);
+    await expect(askAnswer(why, 'x', EDITOR)).rejects.toThrow();
+    await expect(askAnswer(why, ' ')).rejects.toThrow();
+    await db.query(`update public.job_answers set needs_input = null where job_id = $1`, [job]);
+    await send(job);
+    await expect(askAnswer(why)).rejects.toThrow(/was sent/);
+  });
+
+  test("a reply's edits are a step of their own, to revert without the ones before", async () => {
+    const { request, why } = await two();
+    const steps = async () => (await db.query<{ before: { content?: string }; after: { content: string } }>(`select before, after from public.claude_actions where item = $1 order by id`, [why])).rows.map(({ before, after }) => [before.content ?? null, after.content]);
+    const round = async (body: string, answers: string[]) => {
+      await as(ADMIN, 'select public.claude_reply($1, $2, $3)', [request, body, JSON.stringify([{ kind: 'answer', item: why }])]);
+      // The rest of the test runs in one transaction, where now() stands still.
+      await db.query(`update public.claude_requests set replied_at = (select max(made_at) from public.claude_actions where item = $2) where id = $1`, [request, why]);
+      for (const text of answers) {
+        await call('save_answers', { request, answers: [{ id: why, version: (await textOf(why)).version, answer: text }] });
+        await db.query(`update public.claude_actions set made_at = made_at + interval '1 second' where id = (select max(id) from public.claude_actions)`);
+      }
+      await call('finish_request', { request, outcome: 'done', summary: 'Done.' });
+    };
+    await round('Shorter.', ['One.', 'Two.']);
+    await round('Longer.', ['Three.']);
+    expect(await steps()).toEqual([[null, 'I like tactics games.'], ['I like tactics games.', 'Two.'], ['Two.', 'Three.']]);
+  });
+
+  test('an application waits for a review until its drafts are approved', async () => {
+    const { job } = await drafted();
+    expect(await reviews()).toEqual([job]);
+    expect(await reviews(OTHER)).toEqual([job]);
+    expect(await reviews(EDITOR)).toEqual([]);
+    const talks = async (user = ADMIN) => (await as<{ r: Record<string, { job_id: string; answer_id: null; saves: number }[]> }>(user, 'select public.job_talks($1) as r', [[job]]))[0]!.r;
+    expect(await talks()).toEqual({ [job]: [expect.objectContaining({ job_id: job, answer_id: null })] });
+    expect(await talks(EDITOR)).toEqual({ [job]: [] });
+    await approve(job, 'status');
+    expect(await one('select count(*)::int as n from public.claude_actions where settled_at is null')).toEqual({ n: 0 });
+    expect(await reviews()).toEqual([]);
+    // Only a question, which goes away for whoever closed it.
+    const other = await add({ title: 'Other' });
+    const { request } = await askDrafts([other]);
+    expect(await reviews()).toEqual([]);
+    await call('open_request', { request });
+    await call('finish_request', { request, outcome: 'question', summary: 'Which CV?' });
+    expect([await reviews(), await reviews(OTHER)]).toEqual([[other], []]);
+    await as(ADMIN, 'select public.claude_dismiss($1)', [request]);
+    expect(await reviews()).toEqual([]);
+  });
+});
+
 describe('asking Claude for drafts', () => {
   test('of several jobs at once, one after the other, and a chat that ends goes on with the rest', async () => {
     const [one, two, three] = [await add({ title: 'One' }), await add({ title: 'Two' }), await add({ title: 'Three' })];
