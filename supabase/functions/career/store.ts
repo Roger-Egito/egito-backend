@@ -17,6 +17,7 @@ import type { Begun, DocumentText, Done, Drawn, Item, MadePdf, OpenRequest, Prop
 import type { ContextFile } from './rules.ts';
 import type { Proposal, Store } from './server.ts';
 import { WAITS } from './texts.ts';
+import type { Drafts, Lesson, Voice } from './voice.ts';
 
 /** What the database says when something needs a person's yes first. Its detail is what to ask for. */
 const NEEDS_OK = 'CLAUH';
@@ -212,6 +213,18 @@ export function databaseStore(asUser: SupabaseClient, admin: SupabaseClient, dra
     },
     async pastAnswers(request, kind) {
       return rows<PastAnswer[]>(await asUser.rpc('claude_past_answers', { request, about: kind }));
+    },
+    async toLearn() {
+      return rows<Awaited<ReturnType<Voice['toLearn']>>>(await asUser.rpc('claude_to_learn', {}));
+    },
+    async drafts(job) {
+      return rows<Drafts>(await asUser.rpc('claude_drafts', { job }));
+    },
+    async lessons() {
+      return rows<Lesson[]>(await asUser.rpc('claude_lessons', {}));
+    },
+    async learned(job, kept, total) {
+      rows(await asUser.rpc('claude_learned', { job, kept, total }));
     },
     async wordLists() {
       const [names, companies] = await Promise.all([

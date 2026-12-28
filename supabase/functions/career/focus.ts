@@ -8,6 +8,7 @@ import { answerText, isJob, type JobAnswer } from './jobs.ts';
 import type { Done, Item, OpenRequest } from './requests.ts';
 import { editingOf, type Files, rulesFor } from './rules.ts';
 import { ENDING, filesText, holdsText, itemText, listed, nounOf, OPINION, pdfsText, proposedText, quoted, SAVING } from './texts.ts';
+import { voiceText } from './voice.ts';
 
 /** What `open_request` gives on top of that, when it's asked for. */
 export const MORE = ['post', 'conversation', 'answers', 'form', 'library', 'applications', 'all'] as const;
@@ -45,6 +46,7 @@ export async function focusText(request: string, open: OpenRequest & { about: No
       const [text, one] = [items.find((item) => item.id === id), answers.find((item) => item.id === id)];
       return text && text.content !== null ? { called: `${nounOf(text)} "${text.name}"`, content: text.content } : one && { called: `the answer to "${one.question}"`, content: one.answer };
     }),
+    ...voiceText(open),
     ...(done.length ? [`What was done for this request so far, which stays:\n${listed(onceEach(done))}`] : []),
     ...(left ? [`What was left to do at the last save:\n${quoted(left)}`] : []),
     ...holdsText(holds),

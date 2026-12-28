@@ -1408,6 +1408,186 @@ describe('facts', () => {
   });
 });
 
+describe('how Roger sounds', () => {
+  const DRAFT = 'I would like to apply. I made Snake in 2024. I can start in January.';
+  /** The tests run in one transaction, where now() stands still, so what was done moves back. */
+  const later = async () => {
+    await db.exec(`update public.claude_requests set asked_at = asked_at - interval '1 hour', started_at = started_at - interval '1 hour', heard_at = heard_at - interval '1 hour', finished_at = finished_at - interval '1 hour', replied_at = replied_at - interval '1 hour', opened_at = opened_at - interval '1 hour';
+      update public.claude_actions set made_at = made_at - interval '1 hour'; update public.claude_messages set said_at = said_at - interval '1 hour'; update public.job_hand_edits set made_at = made_at - interval '1 hour'`);
+  };
+  const write = async (id: string, text: string, user = OWNER) => {
+    await as(user, 'update public.job_answers set answer = $2 where id = $1', [id, text]);
+    await later();
+  };
+  const edits = async (id: string) => (await as<{ made_by: string; before: string; after: string }>(ADMIN, 'select made_by, before, after from public.job_hand_edits where answer_id = $1 or document_id = $1 order by id', [id]));
+  /** An answer that this person's Claude drafted. */
+  const draft = async (user = OWNER, fields: Record<string, unknown> = {}) => {
+    const job = await add(fields);
+    const request = requestIn(await call('open_job', { job }, user));
+    await call('save_answers', { request, answers: [{ question: 'Why us?', kind: 'why_us', answer: DRAFT }] }, user);
+    await call('finish_request', { request, outcome: 'done', summary: 'Drafted.' }, user);
+    await later();
+    const { id: why } = await one<{ id: string }>('select id from public.job_answers where job_id = $1', [job]);
+    return { job, request, why };
+  };
+  const ask = async (answer: string, words: string, user = ADMIN) => (await as<{ r: string }>(user, 'select public.job_ask_answer($1, $2) as r', [answer, words]))[0]!.r;
+  const rules = () => db.query(`insert into public.context_files (path, content, version) values ('START.md', E'## Always\n- \`old.md\`\n\n## Job search\n- \`old.md\`\n', 1)`);
+
+  test('an edit by hand is kept with who made it, one for all they change in a row', async () => {
+    const { job, why } = await draft();
+    await write(why, 'One.');
+    await write(why, 'Two.');
+    await write(why, 'Three.', ADMIN);
+    expect(await edits(why)).toEqual([{ made_by: OWNER, before: DRAFT, after: 'Two.' }, { made_by: ADMIN, before: 'Two.', after: 'Three.' }]);
+    // Back to what it was, so they changed nothing.
+    await write(why, 'Two.', ADMIN);
+    expect(await edits(why)).toHaveLength(1);
+    // Claude's own changes aren't by hand, and the next one after them is a row of its own.
+    const request = await ask(why, 'Shorter.', OWNER);
+    const { version } = await one<{ version: number }>('select version from public.job_answers where id = $1', [why]);
+    await call('save_answers', { request, answers: [{ id: why, version, answer: 'Four.' }] }, OWNER);
+    await later();
+    await write(why, 'Five.');
+    expect((await edits(why)).map(({ before, after }) => [before, after])).toEqual([[DRAFT, 'Two.'], ['Four.', 'Five.']]);
+
+    const cv = await newDoc('Tailored', OWNER);
+    await type(cv, 'before it was for a job', OWNER);
+    await as(OWNER, 'select public.job_attach($1, $2)', [job, cv]);
+    await type(cv, 'Tailored', ADMIN);
+    expect(await edits(cv)).toEqual([{ made_by: ADMIN, before: 'before it was for a job', after: 'Tailored' }]);
+    const listed = async (user: string) => (await as<{ r: object[] }>(user, 'select public.job_edits_by_hand($1) as r', [[job]]))[0]!.r;
+    expect(await listed(ADMIN)).toEqual([expect.objectContaining({ item: cv, made_by: ADMIN, checked_at: null }), ...[1, 2].map(() => expect.objectContaining({ item: why, made_by: OWNER }))]);
+    for (const user of [MODERATOR, EDITOR, STRANGER]) expect([await as(user, 'select * from public.job_hand_edits'), await listed(user)]).toEqual([[], []]);
+    await expect(as(OWNER, 'delete from public.job_hand_edits')).rejects.toThrow(/permission denied/);
+    await as(OWNER, 'delete from public.job_answers where id = $1', [why]);
+    expect(await one('select count(*)::int as n from public.job_hand_edits')).toEqual({ n: 1 });
+  });
+
+  test("the Owner's Claude compares its first draft with what was sent, once", async () => {
+    await rules();
+    const { job, request, why } = await draft();
+    await as(OWNER, 'select public.claude_reply($1, $2, $3)', [request, 'Never say when I can start.', JSON.stringify([{ kind: 'answer', item: why }])]);
+    await call('save_answers', { request, answers: [{ id: why, version: 1, answer: 'I would like to apply. I made Snake in 2024.' }] }, OWNER);
+    await call('finish_request', { request, outcome: 'done', summary: 'Out.' }, OWNER);
+    await later();
+    await write(why, 'I came across your post. I made Snake in 2024.');
+    expect(await call('start', { task: 'job search' }, OWNER)).not.toContain('compare_drafts`: Roger');
+    expect(await call('compare_drafts', {}, OWNER)).toMatch(/^No application waits/);
+    // Before it's sent it can be looked at, but it isn't over.
+    expect(await call('compare_drafts', { job }, OWNER)).toContain("It wasn't sent yet");
+    await expect(call('finish_lessons', { jobs: [job] }, OWNER)).rejects.toThrow(/wasn't sent yet/);
+    await send(job, OWNER);
+
+    expect(await call('start', { task: 'job search' }, OWNER)).toMatch(/What to do next =====\nBefore you draft[^\n]*Gameplay Programmer at Tin Robot before sending/);
+    expect(await call('start', { task: 'cv' }, OWNER)).not.toContain('Before you draft');
+    const text = await call('compare_drafts', {}, OWNER);
+    expect(text).toContain('1 of 3 sentences of your first draft');
+    expect(text).toMatch(/The answer to "Why us\?" -----\n- I would like to apply\.\n\+ I came across your post\.\n- I can start in January\.\n/);
+    expect(text).toMatch(/What Roger said about it:\n> Never say when I can start\./);
+    expect(text).not.toContain('- I made Snake');
+    expect(await call('finish_lessons', { jobs: [job] }, OWNER)).toMatch(/^Done\. None is left/);
+    expect(await one('select kept, total from public.job_lessons')).toEqual({ kept: 1, total: 3 });
+    expect(await call('start', { task: 'job search' }, OWNER)).not.toContain('Before you draft');
+    // The next one says how the ones before went.
+    expect(await call('compare_drafts', { job }, OWNER)).toContain('- Gameplay Programmer at Tin Robot: 1 of 3 sentences');
+  });
+
+  test("learns nothing from anyone else's changes", async () => {
+    await rules();
+    const only = await draft(ADMIN);
+    await write(only.why, 'I adore this company.', ADMIN);
+    await send(only.job);
+    expect(await call('compare_drafts', {}, OWNER)).toMatch(/^No application waits/);
+    expect(await call('compare_drafts', { job: only.job }, OWNER)).not.toContain('adore');
+
+    const { job, why } = await draft(ADMIN, { title: 'Designer' });
+    await write(why, DRAFT.replace('I would like to apply.', 'Hello there!'));
+    await write(why, 'Hello there! I adore Snake. I can start in January.', ADMIN);
+    await write(why, 'Hello there! I adore Snake. I can start soon.');
+    await send(job);
+    const text = await call('compare_drafts', {}, OWNER);
+    expect(text).toMatch(/Someone else changed this one too[^\n]*\n- I would like to apply\.\n\+ Hello there!\n\n- I can start in January\.\n\+ I can start soon\./);
+    expect(text).not.toMatch(/adore|sentences of your first draft/);
+    for (const name of ['compare_drafts', 'finish_lessons']) await expect(call(name, name === 'compare_drafts' ? { job } : { jobs: [job] }, ADMIN), name).rejects.toThrow(/Only the Owner's own edits/);
+    expect(await call('compare_drafts', {}, ADMIN)).toMatch(/^No application waits/);
+    expect(await call('start', { task: 'job search' }, ADMIN)).not.toContain('Before you draft');
+  });
+
+  test('says when Roger wrote it all, and leaves out what was sent as drafted', async () => {
+    const asDrafted = await draft();
+    await send(asDrafted.job, OWNER);
+    expect(await call('compare_drafts', {}, OWNER)).toMatch(/^No application waits/);
+    const { job } = await draft(OWNER, { title: 'Designer' });
+    const mine = await answer(job, 'Pay?', '', {}, OWNER);
+    await write(mine, 'Around 3k a month works for me.');
+    await send(job, OWNER);
+    expect(await call('compare_drafts', {}, OWNER)).toMatch(/3 of 3 sentences[^]*"Pay\?" -----\nYou had no draft for this one[^\n]*\n> Around 3k a month works for me\./);
+  });
+
+  test('tells anyone else where they move away from it, by what they changed by hand', async () => {
+    const { job, why } = await draft(ADMIN);
+    await write(why, DRAFT.replace('I would like to apply.', 'I am thrilled to apply!'), ADMIN);
+    const request = await ask(why, 'Fix the grammar.');
+    const text = await call('open_request', { request });
+    expect(text).toMatch(/is Olive's and goes out in their name[^\n]*the last call is theirs/);
+    expect(text).toMatch(/In "Why us\?":\n- I would like to apply\.\n\+ I am thrilled to apply!\n/);
+    // A question leaves them unchecked. An answer doesn't, and they don't come back.
+    await call('finish_request', { request, outcome: 'question', summary: 'Which one?' });
+    expect(await one('select checked_at from public.job_hand_edits')).toEqual({ checked_at: null });
+    await as(ADMIN, 'select public.claude_reply($1, $2, $3)', [request, 'All of it.', JSON.stringify([{ kind: 'answer', item: why }])]);
+    expect(await call('open_request', { request })).toContain('thrilled');
+    await call('finish_request', { request, outcome: 'done', summary: 'Fixed.' });
+    await later();
+    const next = await call('open_request', { request: await ask(why, 'Shorter.') });
+    expect(next).toContain("is Olive's");
+    expect(next).not.toContain('What they changed by hand');
+    // What they change after that is new, and so it is for the whole application.
+    await write(why, 'I am elated.', ADMIN);
+    await db.query('update public.claude_requests set stopped_at = now() where finished_at is null');
+    expect(await call('open_job', { job, instructions: 'Look at it all.' })).toMatch(/In "Why us\?":[^]*\+ I am elated\./);
+  });
+
+  test("says none of that to the Owner, or for what isn't a job's", async () => {
+    const { why } = await draft();
+    await write(why, 'Mine.');
+    expect(await call('open_request', { request: await ask(why, 'Shorter.', OWNER) }, OWNER)).not.toMatch(/goes out in their name|changed by hand/);
+    const about = async (doc: string) => (await as<{ id: string }>(ADMIN, `insert into public.claude_requests (document_id, instructions) values ($1, 'Shorter') returning id`, [doc]))[0]!.id;
+    expect(await call('open_request', { request: await about(main) })).not.toContain('goes out in their name');
+    const { cv } = await drafted({ title: 'Artist' });
+    await type(cv, 'Magnificent.');
+    expect(await call('open_request', { request: await about(cv) })).toMatch(/goes out in their name[^]*In "Tin Robot CV":[^]*\+ Magnificent\./);
+  });
+
+  test('the edits from before are found by what is between the ones of Claude, with a name only when it is certain', async () => {
+    const [sent, mixed] = ['00000000-0000-0000-0000-000000000201', '00000000-0000-0000-0000-000000000202'];
+    const old = await freshDb({
+      of: '20270110000000_voice.sql',
+      run: async (before) => {
+        for (const [id, role] of [[OWNER, 'owner'], [ADMIN, 'admin']]) {
+          await before.query('insert into auth.users (id, email) values ($1, $2)', [id, `${role}@x.com`]);
+          await before.query('insert into public.portfolio_members (user_id, role, email, display_name) values ($1, $2, $3, $2)', [id, role, `${role}@x.com`]);
+        }
+        for (const [index, job] of [sent, mixed].entries()) {
+          await before.query(`insert into public.jobs (id, company, title) values ($1, 'Tin Robot', $2)`, [job, `Job ${index}`]);
+          await before.query('delete from public.job_events where job_id = $1', [job]);
+          const { rows: [made] } = await before.query<{ id: string }>(`insert into public.job_answers (job_id, question, answer, through_claude) values ($1, 'Why us?', 'Four.', true) returning id`, [job]);
+          const { rows: [request] } = await before.query<{ id: string }>(`insert into public.claude_requests (job_id, instructions, asked_by) values ($1, 'Draft it', $2) returning id`, [job, OWNER]);
+          for (const [was, now, hours] of [[null, 'One.', 3], ['Two.', 'Three.', 2]] as const)
+            await before.query(`insert into public.claude_actions (request_id, action, kind, item, name, before, after, made_at) values ($1, $2, 'answer', $3, 'Why us?', $4, $5, now() - $6 * interval '1 hour')`, [request!.id, was ? 'edit' : 'create', made!.id, JSON.stringify(was ? { content: was } : {}), JSON.stringify({ content: now }), hours]);
+          for (const who of job === sent ? [OWNER, OWNER] : [OWNER, ADMIN]) await before.query(`insert into public.job_events (job_id, action, made_by, through_claude) values ($1, 'edited', $2, false)`, [job, who]);
+          await before.query('delete from public.job_events where job_id = $1 and made_by is null', [job]);
+        }
+      },
+    });
+    try {
+      const { rows } = await old.query(`select a.job_id, h.made_by, h.before, h.after from public.job_hand_edits h join public.job_answers a on a.id = h.answer_id order by a.job_id, h.made_at`);
+      expect(rows).toEqual([sent, mixed].flatMap((job_id) => [['One.', 'Two.'], ['Three.', 'Four.']].map(([before, after]) => ({ job_id, made_by: job_id === sent ? OWNER : null, before, after }))));
+    } finally {
+      await old.close();
+    }
+  });
+});
+
 test('the drafts left behind by a card discarded before that was so are thrown away too', async () => {
   const [left, again, approved] = [1, 2, 3].map((n) => `00000000-0000-0000-0000-00000000010${n}`) as [string, string, string];
   const old = await freshDb({

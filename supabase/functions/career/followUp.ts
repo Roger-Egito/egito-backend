@@ -6,7 +6,7 @@ import type { OpenRequest } from './requests.ts';
 import { quoted } from './texts.ts';
 
 /** A text in its sentences and lines, which are what a change is told in. */
-const partsOf = (text: string) => text.split(/\n|(?<=[.!?]["')\]]*)[ \t]+/).map((part) => part.trim()).filter(Boolean);
+export const partsOf = (text: string) => text.split(/\n|(?<=[.!?]["')\]]*)[ \t]+/).map((part) => part.trim()).filter(Boolean);
 
 /** What one text has and the other doesn't, in order: each sentence that's gone with a -, and each new one with a +. Empty when the words are the same. */
 export function changesIn(before: string, after: string): string {

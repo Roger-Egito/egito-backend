@@ -14,6 +14,7 @@ import { factNotes } from './facts.ts';
 import type { Item, OpenRequest, Requests } from './requests.ts';
 import { questionText, readForm, type FormQuestion } from './form.ts';
 import { ENDING, itemText, olderText, OPINION, PANEL, quoted, SAVING, standing } from './texts.ts';
+import { voiceText } from './voice.ts';
 
 export const REACH = ['open', 'helps', 'ask', 'closed'] as const;
 export type Reach = (typeof REACH)[number];
@@ -248,6 +249,7 @@ export async function jobText(request: string, open: OpenJob): Promise<string> {
   return [
     `This is about the application for ${job.title} at ${job.company}. The id of the request is ${request}, which every tool here takes.`,
     ...standing(open, ''),
+    ...voiceText(open),
     'If you haven\'t yet in this conversation, call `start` with the task "job search" now, then `read_files` for each project you write about. Facts only come from there and from the main CVs. The rules for drafting are there too.',
     `How to go about it, skipping what's done already and what the person didn't ask for:
 1. Read the post and say how well it fits with \`save_fit\`: whether it can really be done from Brazil, whether it's my kind of work, and what could knock the application out. If it can't be done at all, stop there and finish with "blocked".

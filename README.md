@@ -28,6 +28,7 @@ in the other.
 | `supabase/migrations/*_claude_media.sql` | Clips and larger pictures for Claude, deleting media, the header's picture, and the CV PDFs it asks for |
 | `supabase/migrations/*_claude_replies.sql` | Which texts a reply to Claude is about, and the chat a request goes on in |
 | `supabase/migrations/*_claude_one_answer.sql` | Requests about one answer to a job's form, and which applications to review in Changes |
+| `supabase/migrations/*_voice.sql` | Who edited an application by hand, and Claude's first drafts next to what was sent |
 | `supabase/migrations/*_job_proposals.sql` | What Claude wants to change about a job, which waits in Changes until a person approves it |
 | `supabase/migrations/*_job_discovery.sql` | The job boards to read, what counts as a match, and the schedule that starts the reading |
 | `supabase/migrations/*_job_alerts.sql` | Who gets an email about new jobs, and what goes in the next one |
@@ -249,6 +250,17 @@ such a request changes nothing but that job's own CV, letter and answers (`claud
 one chat has a job at a time. Each save names the numbers, links and project names that aren't in the
 main CVs or the career context (`facts.ts`). The drafts are on
 the job's page.
+
+Claude also learns how I sound (`voice.ts`, `*_voice.sql`):
+
+- **Edits by hand** to an answer, a CV or a letter of a job are rows of `job_hand_edits`, with who made them and
+  the text before and after. Triggers write them, one for all that a person changes in a row.
+- **First drafts:** once an application is sent with changes I made or asked for, `start` tells my Claude to call
+  `compare_drafts` before it writes the next one. It proposes what it learns for the "How I sound" section of the
+  drafting rules, which waits for my approval like any other context proposal. `job_lessons` has the ones that
+  were compared, and how many sentences of each first draft went out as they were.
+- **Anyone else's edits** teach nothing. When an Admin asks for something in an application, `open_request` gives
+  what they changed by hand and asks Claude to say where it sounds less like me. It never undoes it.
 
 For a job on Greenhouse, `form.ts` gives Claude the form's own questions, in its order and with their options,
 so each answer can be copied into its field. `job_facts.board` finds the form of a studio that shows its jobs on

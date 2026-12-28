@@ -16,6 +16,7 @@ import { found, type Searched, WHERE, type Where } from './search.ts';
 import { SITE } from './site.ts';
 import { type ContextFile, type Files, START_FILE, startPaths, TASKS } from './rules.ts';
 import { changesFor, NEXT } from './texts.ts';
+import { addVoiceTools, toLearnText, type Voice } from './voice.ts';
 
 export interface Proposal {
   id: string;
@@ -34,7 +35,7 @@ export interface Proposal {
   updated_at: string;
 }
 
-export interface Store extends Requests, Jobs, Files {
+export interface Store extends Requests, Jobs, Files, Voice {
   paths(): Promise<string[]>;
   /** The proposals waiting on these paths. */
   waiting(paths: string[]): Promise<Proposal[]>;
@@ -127,7 +128,7 @@ export function careerServer(store: Store): McpServer {
       const first = startPaths(start.content, task);
       const { texts, missing } = await read(first);
       const gone = missing.length ? `\n\n${START_FILE} lists files that don't exist: ${missing.join(', ')}. Tell Roger.` : '';
-      return reply(`${texts.join('\n\n')}${gone}\n\n===== The other files, which \`read_files\` opens =====\n${byFolder(paths.filter((path) => !first.includes(path)))}\n\n===== What you can change =====\n${changesFor(task)}\n\n===== What to do next =====\n${NEXT[task]}`);
+      return reply(`${texts.join('\n\n')}${gone}\n\n===== The other files, which \`read_files\` opens =====\n${byFolder(paths.filter((path) => !first.includes(path)))}\n\n===== What you can change =====\n${changesFor(task)}\n\n===== What to do next =====\n${task === 'job search' ? toLearnText(await store.toLearn()) : ''}${NEXT[task]}`);
     },
   );
 
@@ -254,6 +255,7 @@ export function careerServer(store: Store): McpServer {
 
   addRequestTools(server, store);
   addJobTools(server, store);
+  addVoiceTools(server, store);
 
   return server;
 }

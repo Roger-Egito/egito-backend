@@ -24,6 +24,7 @@ import { checkPage, tagsOf as pageTags } from './pages.ts';
 import type { Files } from './rules.ts';
 import { BACKGROUND, CVS, cvsOf, SITE, settingOf, siteProblems } from './site.ts';
 import { ATTACH, begun, commentsText, detailsText, editorOf, ENDING, howTo, IN_PORTFOLIO, itemText, listed, NOT_YET, nounOf, olderText, OPINION, PANEL, proposedText, SAVING, standing, where } from './texts.ts';
+import { voiceText } from './voice.ts';
 
 interface Answer {
   body: string;
@@ -135,6 +136,8 @@ export interface OpenRequest extends Omit<Item, 'kind'> {
   earlier?: { asked: string; answer: string | null; outcome: Outcome | null; /** Whose Claude it was, when it was someone else's. */ by: string | null } | null;
   /** The texts it's about as Claude last had them: how it saved them, or how it read them for its last answer. */
   had?: { kind: Kind | 'answer'; item: string; content: string; is_saved: boolean; is_reverted: boolean }[];
+  /** Whose voice an application has to keep, and what the person who asks changed by hand that you didn't look at yet. Null when it's their own. */
+  voice?: { of: string; edits: { item: string; name: string; before: string; after: string }[] } | null;
   /** For a request about one answer to a job's form, that answer, which is all it can save. */
   answer_id?: string | null;
   /** What was said before, when the person answered back: Claude's answers have an outcome. */
@@ -259,6 +262,7 @@ function shown(request: OpenRequest & { kind: Kind | null }): string {
   return [
     ...standing(request, item ? `, with ${nounOf(item)} "${name}" open` : ''),
     ...followUpText(request, (_, id) => (item?.id === id && item.content !== null ? { called: nounOf(item), content: item.content } : undefined)),
+    ...voiceText(request),
     `If you haven't yet in this conversation, call \`start\` with the task "${kind === 'post' || kind === 'site' ? kind : 'cv'}" now, then \`read_files\` for each project the change is about. Facts only come from there.`,
     `Then do what's asked with these tools. The request can cover several CVs, layouts, games' pages and the site's settings: \`list_items\` and \`read_item\` find and show them. Texts change with \`save_edit\`, one paragraph or bullet point at a time, as soon as each is ready: the person watches it change in the panel. ${OPINION} ${SAVING} Change only what the request and the comments ask for. ${ENDING}`,
     ...(item ? [detailsText(item).join(' '), howTo(item), commentsText(item.comments)] : []),
