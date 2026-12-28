@@ -45,13 +45,13 @@ const PAGES = 15;
 const OLD = 45 * 24 * 60 * 60 * 1000;
 /** A job for anyone can list every country there is, and there are about 250. */
 const EVERYWHERE = 150;
-/** Says what it is, so a site's owner can find it in their logs and let it in, or not. */
+/** The name a site's owner finds in their logs, and can let in or not. Its rules in a robots.txt go by it too. */
+export const READER = 'job-reader';
 export const HEADERS = {
-  'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36',
+  'User-Agent': `Mozilla/5.0 (compatible; ${READER}/1.0)`,
   'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
   'Accept-Language': 'en-US,en;q=0.9',
 };
-
 
 /** Short names of regions, which the filter only knows in full. */
 const REGIONS: Record<string, string> = { NA: 'North America', SA: 'South America', LATAM: 'Latin America', EU: 'Europe' };

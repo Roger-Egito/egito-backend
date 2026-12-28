@@ -6,7 +6,7 @@
 import { askOne, type Listed, textOf } from './boards.ts';
 import type { Obstacle, Rules } from './filter.ts';
 import type { World } from './run.ts';
-import { HEADERS } from './sites.ts';
+import { HEADERS, READER } from './sites.ts';
 import { type CompanyJob, type ShortJob, type Sorted, sortJobs } from './sort.ts';
 
 /** Sites that don't want to be read, or that only agreed to be read another way. */
@@ -31,7 +31,7 @@ export function isAllowed(robots: string, link: string): boolean {
     const [, name, value] = /^\s*([a-z-]+)\s*:\s*([^#]*?)\s*(?:#.*)?$/i.exec(line) ?? [];
     const rule = name?.toLowerCase();
     if (rule === 'user-agent') {
-      isMine = (isNaming && isMine) || value === '*' || value!.toLowerCase() === 'job-reader';
+      isMine = (isNaming && isMine) || value === '*' || value!.toLowerCase() === READER;
       isNaming = true;
     } else if (rule === 'allow' || rule === 'disallow') {
       isNaming = false;
