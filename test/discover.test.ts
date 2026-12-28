@@ -33,6 +33,7 @@ describe('the first filter', () => {
     ['no visa', { text: 'We are unable to provide visa sponsorship.' }, 'closed'],
     ['no visa, but help with moving inside the country', { text: "We can't sponsor visas." }, 'closed'],
     ['someone who can already work there', { text: 'You must be authorized to work in Norway.' }, 'closed'],
+    ['remote, in touch with people', { place: 'Remote', text: 'You need to be in touch with ad networks.' }, 'open'],
     ['remote for residents only', { place: 'Remote', text: 'You must be located in Norway.' }, 'closed'],
     ['sponsors of an event, not of a visa', { text: 'You will manage our sponsorship deals and support sponsors.' }, 'ask'],
     ['a language named after my country', { title: 'Tester (Portuguese - Brazil)', place: 'Oslo' }, 'ask'],

@@ -85,7 +85,8 @@ async function unread(key: string, start: number) {
   if (!due) return;
   const done = await readPosts(due, { fetch, now: Date.now, wait }, start + LAST_SEARCH);
   const added = rows<number>(await supabase.rpc('discover_unread_read', { key, done }));
-  console.log(JSON.stringify({ posts: due.jobs.length, whole: done.filter(({ post }) => post).length, later: done.filter(({ isLater }) => isLater).length, added }));
+  const failed = done.flatMap(({ id, why }) => (why ? [`${due.jobs.find((one) => one.id === id)!.url}: ${why}`] : []));
+  console.log(JSON.stringify({ posts: due.jobs.length, whole: done.filter(({ post }) => post).length, failed, added }));
 }
 
 /** The boards of studios that aren't on the list and have a job I can take. */

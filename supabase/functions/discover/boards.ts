@@ -310,23 +310,71 @@ const textIn = (posting: Json) => {
 };
 export const postedText = (page: string): string => textIn(postingIn(page));
 
+/** How many words in a row have to be the same to know a place in a page. */
+const RUN = 6;
+const wordsOf = (text: string) => [...text.toLowerCase().matchAll(/[\p{L}\p{N}]+/gu)];
+/**
+ * What a page says from where its post starts, for the many studios whose pages don't have it as data. The source's
+ * start of the post is the page's own words, so a page without them isn't the post, or only builds it in a browser.
+ */
+export function textFrom(start: string, title: string, page: string): string {
+  const text = plain(
+    page
+      .replace(/<!--[\s\S]*?-->/g, '')
+      .replace(/<(head|script|style|noscript|template|svg|nav|footer|button|select|textarea|label)\b[\s\S]*?<\/\1>/gi, ' ')
+      // Their attributes can have a ">" too.
+      .replace(/<(\/?[a-z][a-z0-9-]*)(?:"[^"]*"|'[^']*'|[^>"'])*>/gi, '<$1>')
+      .replace(/<\/(?:header|article|main|aside|dt|dd|td|th|figcaption)>/gi, '<br>'),
+  );
+  const words = wordsOf(text);
+  const known = wordsOf(start).map(([word]) => word);
+  const said = ` ${words.map(([word]) => word).join(' ')} `;
+  // Its first words can be from a part of the page that's laid out another way.
+  for (let from = 0; from + RUN <= known.length; from++) {
+    const found = said.indexOf(` ${known.slice(from, from + RUN).join(' ')} `);
+    if (found < 0) continue;
+    // Some sources start halfway, so it goes back to the title over it.
+    const placeOf = (at: number) => words[said.slice(0, at).split(' ').length - 1]!.index;
+    const name = wordsOf(title).map(([word]) => word).join(' ');
+    let named = name ? said.lastIndexOf(` ${name} `, found) : -1;
+    while (named > 0 && text[placeOf(named) - 1] !== '\n') named = said.lastIndexOf(` ${name} `, named - 1);
+    return text.slice(placeOf(named < 0 ? found : named)).trim();
+  }
+  return '';
+}
+
+/** What a company calls itself in its own address, like "tidepool" in careers.tidepool.com. */
+const nameIn = (host: string) => host.split('.').at(-2)!;
+
+interface AskOne {
+  url: string;
+  isPage: boolean;
+  /** It's only likely to be there. If it isn't, the page is what's left. */
+  isGuess?: boolean;
+  /** `start` is what the source had of the post. */
+  read(body: string, title: string, start: string): Partial<Listed>;
+}
 /** Where one job can be read from its link: what to ask, how to read it, and whether that's a page for people. */
-export function askOne(link: string): { url: string; isPage: boolean; read(body: string, title: string): Partial<Listed> } {
-  const { host, pathname } = new URL(link);
+export function askOne(link: string, canGuess = true): AskOne {
+  const { host, pathname, searchParams } = new URL(link);
   for (const { one } of Object.values(readers)) {
     const found = one?.link.exec(host + pathname);
     if (!found) continue;
     const [slug, id] = found.slice(-2) as [string, string];
     return { url: one!.ask(slug, id, found.groups?.region ?? ''), isPage: false, read: one!.read };
   }
+  // Greenhouse's jobs on a studio's own site keep their number, and no two of its boards share one.
+  const number = searchParams.get('gh_jid');
+  if (canGuess && number && /^\d+$/.test(number)) return { url: readers.greenhouse.one!.ask(nameIn(host), number, ''), isPage: false, isGuess: true, read: readers.greenhouse.one!.read };
   return {
     url: link,
     isPage: true,
-    read: (page, title) => {
+    read: (page, title, start) => {
       const all = postingsIn(page);
       // A page can list several jobs.
       const posting = all.length > 1 ? all.find((one) => String(one.title).trim().toLowerCase() === title.trim().toLowerCase()) : all[0];
-      return posting ? { text: textIn(posting), posted: date(posting.datePosted), remote: posting.jobLocationType === 'TELECOMMUTE' || undefined } : {};
+      const data = posting ? { text: textIn(posting), posted: date(posting.datePosted), remote: posting.jobLocationType === 'TELECOMMUTE' || undefined } : {};
+      return (data.text?.length ?? 0) > start.length ? data : { ...data, text: textFrom(start, title, page) };
     },
   };
 }

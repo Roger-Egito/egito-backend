@@ -70,7 +70,7 @@ const NOT_REMOTE = /\b(not|non|no|isn't|cannot|can't|without)\b[^.\n]{0,40}\brem
 const ALL_REMOTE = /\b(fully|100%|completely|entirely) remote\b|\bremote[- ](first|only)\b|\b(this|the) (role|position|job) is (fully )?remote\b|\bremote (role|position)\b|\btrabalho (100% )?remoto\b/;
 const FROM_ANYWHERE = /\b(work|working|based|located|live|apply|candidates|team|people|hire)\b[^.\n]{0,40}\b(from )?(anywhere|worldwide|around the world|any country|all over the world)\b/;
 /** Says where someone has to be. */
-const MUST_BE = /\b(must|need to|needs to|required to|have to|only)\b[^.\n]{0,30}\b(be|live|reside|based|located|residents?)\b[^.\n]{0,30}\b(in|within|of)\b|\b(only|exclusively)\b[^.\n]{0,40}\b(candidates|applicants|residents)\b|\b(candidates|applicants|residents)\b[^.\n]{0,30}\bonly\b|\b(us|usa|u\.s\.|uk|eu|canada)[- ]only\b/;
+const MUST_BE = /\b(must|need to|needs to|required to|have to|only)\b[^.\n]{0,30}\b(be|live|reside|based|located|residents?)\b[^.\n]{0,30}\b(in|within|of)\b(?! (close |constant |regular )?(touch|contact|charge|control|line|sync)\b)|\b(only|exclusively)\b[^.\n]{0,40}\b(candidates|applicants|residents)\b|\b(candidates|applicants|residents)\b[^.\n]{0,30}\bonly\b|\b(us|usa|u\.s\.|uk|eu|canada)[- ]only\b/;
 const HAS_RIGHT = /\b(authori[sz](ed|ation)|eligib(le|ility)|legally (able|entitled|allowed)|(the )?right|permit(ted)?)\b[^.\n]{0,20}\bto (live and )?work\b[^.\n]{0,20}\b(in|within)\b|\b(valid|existing) work (permit|authori[sz]ation|visa)\b/;
 /** What US posts carry by law, which says nothing about this job. */
 const BOILERPLATE = /e-?verify|verify (your|the|their)? ?(identity|eligibility)|equal (employment )?opportunit|regardless of|without regard/;

@@ -1,6 +1,6 @@
 /**
  * Reads the whole post of a job whose source only had the start of it, from the job's own link: the hiring
- * system's public data, or what the studio's page has for search engines. Any source can send one here
+ * system's public data, what the studio's page has for search engines, or the page's own text. Any source can send one here
  * (`isShort`), and it waits in the database (`job_unread`) until it's read. No Deno APIs, like run.ts.
  */
 import { askOne, type Listed, textOf } from './boards.ts';
@@ -54,9 +54,11 @@ export interface Unreads {
   fields: Record<string, string>;
   jobs: Unread[];
 }
-/** What came of one. With nothing else in it, there's no more to read than what its source had. */
+/** What came of one. With no more than why, there's nothing to read but what its source had. */
 export interface ReadPost {
   id: number;
+  /** Why it couldn't be read, for the logs. */
+  why?: string;
   /** The site had a problem, so it's worth trying again. */
   isLater?: boolean;
   isGone?: boolean;
@@ -68,7 +70,7 @@ export interface ReadPost {
 
 export async function readPosts({ rules, fields, jobs }: Unreads, world: World, until: number): Promise<ReadPost[]> {
   const [open, others] = [jobs.filter(({ url }) => isReadable(url)), jobs.filter(({ url }) => !isReadable(url))];
-  const done: ReadPost[] = others.map(({ id }) => ({ id }));
+  const done: ReadPost[] = others.map(({ id }) => ({ id, why: "its link isn't one to open" }));
 
   async function readHost(queue: Unread[]) {
     let last = -Infinity;
@@ -81,17 +83,20 @@ export async function readPosts({ rules, fields, jobs }: Unreads, world: World, 
 
     async function readOne({ id, url, job }: Unread): Promise<ReadPost> {
       let ask = askOne(url);
-      if (ask.isPage) {
+      let answer = ask.isPage ? null : await get(ask.url);
+      if (!answer || (ask.isGuess && !answer.ok)) {
+        await answer?.body?.cancel();
+        ask = askOne(url, false);
         if (robots === undefined) {
-          const answer = await get(new URL('/robots.txt', url).href);
-          if (answer.status >= 500 || answer.status === 429) return { id, isLater: true };
-          robots = answer.ok ? await answer.text() : '';
+          const rules = await get(new URL('/robots.txt', url).href);
+          if (rules.status >= 500 || rules.status === 429) return { id, isLater: true, why: `its robots.txt answered ${rules.status}` };
+          robots = rules.ok ? await rules.text() : '';
         }
-        if (!isAllowed(robots, url)) return { id };
+        if (!isAllowed(robots, url)) return { id, why: "its robots.txt doesn't allow it" };
+        answer = await get(ask.url);
       }
-      let answer = await get(ask.url);
       // A short link can lead to a system's own.
-      const next = answer.ok && ask.isPage && answer.url && isReadable(answer.url) ? askOne(answer.url) : ask;
+      const next = answer.ok && ask.isPage && answer.url && isReadable(answer.url) ? askOne(answer.url, false) : ask;
       if (!next.isPage && ask.isPage) {
         await answer.body?.cancel();
         ask = next;
@@ -99,13 +104,14 @@ export async function readPosts({ rules, fields, jobs }: Unreads, world: World, 
       }
       if (!answer.ok) {
         await answer.body?.cancel();
-        if (answer.status === 404 || answer.status === 410) return { id, isGone: true };
-        return answer.status >= 500 || answer.status === 429 ? { id, isLater: true } : { id };
+        if (answer.status === 404 || answer.status === 410) return { id, isGone: true, why: 'its page is gone' };
+        const why = `it answered ${answer.status}`;
+        return answer.status >= 500 || answer.status === 429 ? { id, isLater: true, why } : { id, why };
       }
-      const read = ask.read(await answer.text(), job.title);
+      const read = ask.read(await answer.text(), job.title, job.text ?? '');
       const text = textOf({ ...job, text: undefined, ...read });
       // Some pages only have the start as well.
-      if (text.length <= (job.text ?? '').length) return { id };
+      if (text.length <= (job.text ?? '').length) return { id, why: "its page doesn't have the post" };
       const whole: CompanyJob = { ...job, text, posted: read.posted ?? job.posted, edited: read.edited ?? job.edited, pay: job.pay || read.pay, remote: job.remote || read.remote };
       const { jobs: [kept], misses: [left] } = sortJobs([whole], { rules, fields });
       const { pay, remote, posted, edited } = whole;
@@ -117,7 +123,7 @@ export async function readPosts({ rules, fields, jobs }: Unreads, world: World, 
 
     for (const one of queue) {
       if (world.now() > until) return;
-      done.push(await readOne(one).catch((): ReadPost => ({ id: one.id, isLater: true })));
+      done.push(await readOne(one).catch((error: Error): ReadPost => ({ id: one.id, isLater: true, why: error.message })));
     }
   }
 

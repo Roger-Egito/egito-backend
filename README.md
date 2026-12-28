@@ -464,10 +464,12 @@ A job with no date gets the day the Index found it.
 
 A source that doesn't have the whole post says so (`isShort`), and the job waits in `job_unread`, outside the panel.
 `posts.ts` opens its own link, up to 10 jobs in a run and one request a second to each site. It asks the hiring
-system's public data (`one` in `boards.ts`), or reads the `JobPosting` that a page has for search engines, when its
-`robots.txt` allows that. Then the job goes through the filter again with the whole text, so Claude only rates it once.
+system's public data (`one` in `boards.ts`), or opens the page when its `robots.txt` allows that. There it takes the
+`JobPosting` for search engines, or else the page's own text from where the source's start of the post is (`textFrom`).
+A page that only a browser can build, like Notion's, has neither. Then the job goes through the filter again with the whole text, so Claude only rates it once.
 
-A site with a problem is tried three times. A job that can't be read whole still comes in, with a note that says so.
+A site with a problem is tried three times, and then once a day for a week while the job is open in the panel. A job
+that can't be read whole still comes in, with a note that says so, and the function's log says why (`failed`).
 LinkedIn and the other sites in `CLOSED` are never opened. When any other source has the whole post of a job that came
 in short, the job takes it from there (`discover_add`).
 

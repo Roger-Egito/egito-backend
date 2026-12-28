@@ -64,6 +64,24 @@ describe('reading a post from its link', () => {
     const several = await read({ [OWN]: page(posting({ title: 'Tester', description: 'x'.repeat(500) }), posting()) }, due(OWN));
     expect(several.done).toMatchObject([{ job: { text: LONG } }]);
   });
+  test("from the page's own text, from where the source's start is", async () => {
+    const start = 'Our studio makes small games about boats and the people who sail them, and we...';
+    const own = `<html><head><title>Designer</title></head><body><nav><a>Home</a> Designer</nav><header><h1 class="[&>b]:big">Designer</h1></header><!-- <p>old</p> --><p>Our studio makes <b>small</b> games about boats and the people who sail them, and we need you.</p><ul><li>${LONG}</li></ul><script>const x = 'code';</script><footer>Designer at Tidepool</footer></body></html>`;
+    const text = async (body: string, over = {}) => (await read({ [OWN]: body }, due(OWN, { text: start, ...over }))).done;
+    expect(await text(own)).toMatchObject([{ job: { text: `Designer\n\nOur studio makes small games about boats and the people who sail them, and we need you.\n\n- ${LONG}`, posted: '2026-12-27T06:20:00.000Z' } }]);
+    // Without its title over it, it begins at the start itself.
+    expect((await text(own, { title: 'Drawing games' }))[0]!.job!.text).toMatch(/^Our studio makes/);
+    // A page that a browser has to build, or that has another job by now.
+    for (const other of ['<div id="root"></div>', `<h1>Designer</h1><p>${LONG}</p>`]) expect(await text(other)).toEqual([{ id: 1, why: "its page doesn't have the post" }]);
+  });
+  test("a Greenhouse job on a studio's own site is read there, or from the page", async () => {
+    const link = 'https://careers.tidepool.com/position?gh_jid=12';
+    const asks = 'https://boards-api.greenhouse.io/v1/boards/tidepool/jobs/12';
+    const board = await read({ [asks]: JSON.stringify({ content: LONG }) }, due(link));
+    expect([board.asked, board.done[0]!.job!.text]).toEqual([[asks], LONG]);
+    const own = await read({ [link]: page(posting()) }, due(link));
+    expect([own.asked, own.done[0]!.job!.text]).toEqual([[asks, 'https://careers.tidepool.com/robots.txt', link], LONG]);
+  });
   test('a short link that leads to a system is read there', async () => {
     const link = 'https://apply.workable.com/j/AB12';
     const asks = 'https://apply.workable.com/api/v2/accounts/tidepool/jobs/AB12';
@@ -82,9 +100,9 @@ describe('reading a post from its link', () => {
   });
   test('says when it is gone, when to try later and when there is no more to read', async () => {
     const got = async (answer: string | number, robots: string | number = 404) => (await read({ [ROBOTS]: robots, [OWN]: answer }, due(OWN))).done;
-    expect(await got(410)).toEqual([{ id: 1, isGone: true }]);
-    expect([await got(503), await got(429), await got('x', 503)]).toEqual(Array(3).fill([{ id: 1, isLater: true }]));
-    expect([await got(403), await got('<p>Our jobs</p>'), await got(page(posting({ description: 'Short.' }))), await got(page(posting()), 'User-agent: *\nDisallow: /')]).toEqual(Array(4).fill([{ id: 1 }]));
+    expect(await got(410)).toEqual([{ id: 1, isGone: true, why: 'its page is gone' }]);
+    expect([await got(503), await got(429), await got('x', 503)]).toMatchObject(Array(3).fill([{ id: 1, isLater: true }]));
+    expect([await got(403), await got('<p>Our jobs</p>'), await got(page(posting({ description: 'Short.' }))), await got(page(posting()), 'User-agent: *\nDisallow: /')]).toEqual(['it answered 403', "its page doesn't have the post", "its page doesn't have the post", "its robots.txt doesn't allow it"].map((why) => [{ id: 1, why }]));
   });
   test('asks each site once a second, and opens nothing it should not', async () => {
     const { world } = web({});
@@ -93,7 +111,7 @@ describe('reading a post from its link', () => {
     expect(world.now() - NOW).toBe(3000);
     const closed = ['https://www.linkedin.com/jobs/view/1', 'https://www.workwithindies.com/careers/x', 'http://tidepool.test/1', 'https://10.0.0.1/x', 'https://localhost/x', 'https://tidepool.test/jobs#a', 'https://'];
     expect(closed.map(isReadable)).toEqual(closed.map(() => false));
-    expect(await read({}, ...closed.map((link, id) => due(link, {}, id)))).toEqual({ asked: [], done: closed.map((_, id) => ({ id })) });
+    expect(await read({}, ...closed.map((link, id) => due(link, {}, id)))).toEqual({ asked: [], done: closed.map((_, id) => ({ id, why: "its link isn't one to open" })) });
   });
   test('robots.txt', () => {
     const says = (robots: string, path = '/jobs/1') => isAllowed(robots, `https://tidepool.test${path}`);
@@ -102,6 +120,19 @@ describe('reading a post from its link', () => {
     expect(says('User-agent: *\nDisallow: /*/1$', '/jobs/12')).toBe(true);
   });
 });
+
+test('the open jobs that stayed short are read once more', async () => {
+  const link = (id: string) => `https://jobs.tidepool.test/${id}`;
+  const db = await freshDb({
+    of: '20270111000000_job_posts_again.sql',
+    run: (old) => old.query(`insert into public.jobs (lane, source, url, company, title, description, status, is_applied) values
+      ('site', 'Games Jobs Index', '${link('short')}', 'Tidepool', 'short', 'We make', 'new', false), ('site', 'Games Jobs Index', '${link('whole')}', 'Tidepool', 'whole', $1, 'new', false),
+      ('site', 'Games Jobs Index', '${link('over')}', 'Tidepool', 'over', 'We make', 'skipped', false), ('site', 'Games Jobs Index', '${link('sent')}', 'Tidepool', 'sent', 'We make', 'waiting', true)`, [LONG]),
+  });
+  const { rows } = await db.query('select url, tries from public.job_unread');
+  await db.close();
+  expect(rows).toEqual([{ url: link('short'), tries: 0 }]);
+}, 60_000);
 
 describe('the database', () => {
   const url = (id: string) => `https://jobs.tidepool.test/${id}`;
@@ -152,13 +183,33 @@ describe('the database', () => {
     expect([await inPanel('closed'), await inPanel('gone')]).toEqual([[], []]);
     expect(await rows(`select job ->> 'title' as title, next_at > now() + interval '5 minutes' as waits from public.job_unread`)).toEqual([{ title: 'later', waits: true }]);
   });
-  test('after three tries, it comes in with what there is', async () => {
-    for (const left of [1, 0]) {
-      await db.exec('update public.job_unread set next_at = now()');
-      await save((await claim())!.map(({ id }) => ({ id, isLater: true })));
-      expect(await rows('select 1 from public.job_unread')).toHaveLength(left);
-    }
+  const again = async (done: (id: number) => object) => {
+    await db.exec('update public.job_unread set next_at = now()');
+    await save((await claim())!.map(({ id }) => ({ id, ...done(id) })));
+  };
+  const waiting = () => rows(`select tries, job_id is not null as in_panel, next_at > now() + interval '23 hours' as a_day from public.job_unread`);
+  test('after three tries, it comes in with what there is and is tried again each day', async () => {
+    const isLater = () => ({ isLater: true });
+    await again(isLater);
+    expect([await inPanel('later'), await waiting()]).toEqual([[], [{ tries: 2, in_panel: false, a_day: false }]]);
+    await again(isLater);
     expect(await inPanel('later')).toMatchObject([{ description: 'We make games.', blockers: [NOTE] }]);
+    expect(await waiting()).toEqual([{ tries: 3, in_panel: true, a_day: true }]);
+    await again(() => ({ post: { text: LONG, reach: 'open', why: 'Anywhere', warnings: [] } }));
+    expect(await inPanel('later')).toMatchObject([{ description: LONG, blockers: [], again: true }]);
+    expect(await waiting()).toEqual([]);
+  });
+  test('it stops after a week, or once nobody will apply', async () => {
+    const wait = () => db.exec(`update public.jobs set status = 'new' where title = 'unread'; insert into public.job_unread (url, job_id, tries) select url, id, 3 from public.jobs where title = 'unread'`);
+    await wait();
+    for (let day = 1; day <= 7; day++) {
+      expect(await waiting()).toHaveLength(1);
+      await again(() => ({ isLater: true }));
+    }
+    expect(await waiting()).toEqual([]);
+    await wait();
+    await db.exec(`update public.jobs set status = 'skipped' where title = 'unread'`);
+    expect([await claim(), await waiting()]).toEqual([[], []]);
   });
   test('a job with no post gets it from another source that has it', async () => {
     await found('theirstack', 'TheirStack', { ...job('https://tidepool.test/mail', { title: 'mail' }), text: LONG, reach: 'open', why: 'Anywhere', warnings: [] });
