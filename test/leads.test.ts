@@ -163,12 +163,6 @@ describe('the database', () => {
       expect(await rows(`select 1 from public.job_leads l join public.jobs j on j.id = l.job_id where j.reach = 'open' and l.next_at is not null`)).toHaveLength(left);
     }
   });
-  test('the ones added by themselves are read about once an hour, and the others every 10 minutes', async () => {
-    await db.exec(`delete from public.job_boards; insert into public.job_boards (system, slug, name, is_auto, is_new) values ('lever', 'a', 'Auto', true, false), ('lever', 'b', 'By hand', false, false), ('lever', 'c', 'New', true, true)`);
-    await runAsService(db, 'select public.discover_claim($1)', [key]);
-    const got = await rows<{ name: string; minutes: number }>('select name, extract(epoch from next_at - now())::int / 60 as minutes from public.job_boards order by name');
-    expect(got.map(({ name, minutes }) => [name, minutes > 50])).toEqual([['Auto', true], ['By hand', false], ['New', false]]);
-  });
   test('only the function can look for studios, with the key', async () => {
     await expect(runAsService(db, `select public.discover_leads('wrong')`)).rejects.toThrow("isn't the key");
     await expect(runAsService(db, `select public.discover_leads_read('wrong', '[]')`)).rejects.toThrow("isn't the key");

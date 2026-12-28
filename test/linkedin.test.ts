@@ -95,7 +95,7 @@ describe('the database', () => {
   beforeEach(async () => {
     await db.exec(`truncate public.jobs, public.job_boards cascade; truncate net.calls;
       update public.job_search set rules = '${JSON.stringify(RULES)}', function_url = 'https://project.test/discover', is_on = true;
-      insert into public.job_boards (system, slug, name, next_at) values ('lever', 'tidepool', 'Tidepool', 'infinity');
+      insert into public.job_boards (system, slug, name, read_at) values ('lever', 'tidepool', 'Tidepool', now());
       update public.job_alerts set reads_linkedin = false, linkedin_next_at = '-infinity', linkedin_read_at = null, linkedin_error = null, linkedin_unread = 0;`);
     await runAs(db, OWNER, 'select public.job_alerts_connect($1, $2)', [SCRIPT, KEY]);
     await runAs(db, OWNER, 'update public.job_alerts set reads_linkedin = true');

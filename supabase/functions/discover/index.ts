@@ -112,6 +112,9 @@ Deno.serve(async (request) => {
     async fail(board, problem) {
       rows(await supabase.rpc('discover_fail', { key, board, problem }));
     },
+    async done(boards) {
+      rows(await supabase.rpc('discover_done', { key, boards }));
+    },
   };
   const reading = discover(boards, rules, store, { fetch, now: Date.now, wait }).then((done) => console.log(JSON.stringify(done)));
   EdgeRuntime.waitUntil(

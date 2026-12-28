@@ -101,11 +101,14 @@ function world(answers: (url: string, headers: Record<string, string>) => Respon
 function store() {
   const saved: Record<string, Read> = {};
   const failed: Record<string, string> = {};
+  const finished: string[] = [];
   return {
     saved,
     failed,
+    finished,
     save: async (board: string, read: Read) => ((saved[board] = read), read.jobs.length),
     fail: async (board: string, problem: string) => void (failed[board] = problem),
+    done: async (boards: string[]) => void finished.push(...boards),
   };
 }
 const due = (over: Partial<DueBoard> = {}): DueBoard => ({ id: 'a', system: 'greenhouse', slug: 'tidepool', region: '', name: 'Tidepool', field: 'games', isNew: false, etag: null, seen: [], failures: 0, datedAt: '2026-12-25T00:00:00+00:00', ...over });
@@ -124,7 +127,7 @@ describe('one round', () => {
     const kept = store();
     const { it } = world((_, headers) => (headers['If-None-Match'] === 'W/"2"' ? new Response(null, { status: 304 }) : new Response(greenhouse([listed(1, 'Tester', 'Oslo')]))));
     await discover([due({ etag: 'W/"2"', seen: ['1'] }), due({ id: 'b', slug: 'driftwood', seen: ['1'] })], RULES, kept, it);
-    expect(kept.saved).toEqual({});
+    expect([kept.saved, kept.finished]).toEqual([{}, ['a', 'b']]);
   });
   test('says when posts from before were edited, each edit once', async () => {
     const list = [listed(1, 'Tester', 'Oslo', '', 9, '2026-12-25T06:00:00-05:00'), listed(2, 'Artist', 'Oslo', '', 9, '2026-12-20T00:00:00Z')];
@@ -163,8 +166,9 @@ describe('one round', () => {
     const gaps = calls.slice(1).map(({ at }, index) => at - calls[index]!.at);
     expect(Math.min(...gaps)).toBeGreaterThanOrEqual(1000);
     expect(calls.length).toBeLessThanOrEqual(101);
-    // The ones it didn't get to aren't broken.
+    // The ones it didn't get to aren't broken, and aren't done.
     expect(kept.failed).toEqual({});
+    expect(kept.finished).toHaveLength(calls.length);
   });
   test('a board that fails does not stop the others', async () => {
     const kept = store();
@@ -172,6 +176,7 @@ describe('one round', () => {
     await discover([due({ slug: 'sunken' }), due({ id: 'b' })], RULES, kept, it);
     expect(kept.failed).toEqual({ a: 'It answered 404' });
     expect(kept.saved.b!.jobs).toHaveLength(1);
+    expect(kept.finished).toEqual(['a', 'b']);
   });
   test('a job whose page does not answer waits for the next round', async () => {
     const kept = store();
@@ -180,6 +185,7 @@ describe('one round', () => {
     const { it } = world((url) => (url === list ? new Response(JSON.stringify({ totalFound: 1, content: [{ id: '5', name: 'Tester', location: { city: 'Coral City' }, ref: 'https://x.test/5' }] }), { headers: { etag: '"1"' } }) : new Response('busy', { status: 503 })));
     await discover([board], RULES, kept, it);
     expect(kept.saved.a).toMatchObject({ seen: [], etag: null, jobs: [] });
+    expect(kept.finished).toEqual([]);
   });
 });
 
@@ -192,6 +198,7 @@ describe('the database', () => {
   const claim = async () => (await runAsService<{ got: { boards: DueBoard[]; rules: Rules } }>(db, 'select public.discover_claim($1) as got', [key]))[0]!.got;
   const save = async (board: string, jobs: object[], is_new = false) =>
     (await runAsService<{ added: number }>(db, 'select public.discover_save($1, $2, $3, $4, $5, $6, $7) as added', [key, board, '"1"', ['1'], is_new, JSON.stringify(jobs), '[]']))[0]!.added;
+  const finish = (boards: DueBoard[]) => runAsService(db, 'select public.discover_done($1, $2)', [key, boards.map(({ id }) => id)]);
   const found = (over = {}) => ({ title: 'Tester', url: 'https://jobs.test/1', place: 'Coral City', text: 'We make games.', pay: '', posted: '2026-12-24T00:00:00Z', reach: 'open', why: "It's in Coral City", warnings: [{ text: 'Asks for 3 years of experience', level: 'medium' }], ...over });
 
   beforeAll(async () => {
@@ -203,6 +210,7 @@ describe('the database', () => {
   beforeEach(async () => {
     await db.exec(`truncate public.job_boards, public.jobs cascade; truncate net.calls;
       update public.job_search set rules = '${JSON.stringify(RULES)}', function_url = 'https://project.test/discover', is_on = true;
+      update public.job_times set counted_from = now() - interval '3 days' where via = 'studios';
       insert into public.job_boards (system, slug, name) values ('greenhouse', 'tidepool', 'Tidepool'), ('lever', 'driftwood', 'Driftwood');`);
   });
 
@@ -213,23 +221,46 @@ describe('the database', () => {
     await claim();
     await db.exec('select public.discover_start()');
     expect(await calls()).toBe(1);
-    await db.exec(`update public.job_boards set next_at = now(); update public.job_search set is_on = false; select public.discover_start()`);
+    await db.exec(`update public.job_boards set read_at = null; update public.job_search set is_on = false; select public.discover_start()`);
     expect(await calls()).toBe(1);
     expect((await claim()).boards).toEqual([]);
     expect(key).toMatch(/^[0-9a-f]{64}$/);
     expect((await db.query('select jobname, schedule from cron.job where jobname in (\'discover-jobs\', \'forget-old-runs\') order by jobname')).rows).toEqual([{ jobname: 'discover-jobs', schedule: '*/2 * * * *' }, { jobname: 'forget-old-runs', schedule: '17 4 * * *' }]);
   });
-  test('hands out each board once every 8, 10 or 12 minutes', async () => {
+  test('hands out a new board at once, and then once for each run of the day', async () => {
     const { boards } = await claim();
-    expect(boards.map(({ name, isNew }) => [name, isNew])).toEqual([['Tidepool', true], ['Driftwood', true]]);
+    expect(boards.map(({ name, isNew }) => [name, isNew]).sort()).toEqual([['Driftwood', true], ['Tidepool', true]]);
+    await finish(boards);
     expect((await claim()).boards).toEqual([]);
-    const { rows } = await db.query<{ wait: number }>(`select extract(epoch from next_at - read_at)::int as wait from public.job_boards order by name`);
-    expect([470, 590, 710]).toContain(rows[0]!.wait);
-    expect(rows[1]).toEqual(rows[0]);
+    // Read before the last run there was, and then after it.
+    await db.exec(`update public.job_times set counted_from = now() - interval '3 days' where via = 'studios'; update public.job_boards set read_at = public.job_last_run('studios', now()) - interval '1 minute'`);
+    expect((await claim()).boards).toHaveLength(2);
+    await finish(boards);
+    await db.exec(`update public.job_times set counted_from = now() - interval '3 days' where via = 'studios'; update public.job_boards set read_at = public.job_last_run('studios', now())`);
+    expect((await claim()).boards).toEqual([]);
+  });
+  test('takes one that a run did not finish again soon, 3 times at most', async () => {
+    const { boards } = await claim();
+    const [left, ...others] = boards;
+    await finish(others);
+    expect((await claim()).boards).toEqual([]);
+    const later = () => db.exec(`update public.job_boards set read_at = read_at - interval '11 minutes'`);
+    for (let time = 0; time < 3; time++) {
+      await later();
+      expect((await claim()).boards.map(({ id }) => id)).toEqual([left!.id]);
+    }
+    await later();
+    expect((await claim()).boards).toEqual([]);
+    // The next run starts over.
+    await db.exec(`update public.job_times set counted_from = now() - interval '3 days' where via = 'studios'; update public.job_boards set read_at = now() - interval '2 days'`);
+    expect((await claim()).boards).toHaveLength(2);
+    expect(await one('select max(tries) as tries from public.job_boards')).toEqual({ tries: 1 });
+    await expect(runAsService(db, `select public.discover_done('wrong', '{}')`)).rejects.toThrow("isn't the key");
+    await expect(runAs(db, OWNER, `select public.discover_done($1, '{}')`, [key])).rejects.toThrow('permission denied');
   });
   test('takes as many boards as one run can read, the ones that waited longest first', async () => {
     await db.exec(`truncate public.job_boards cascade;
-      insert into public.job_boards (system, slug, name, is_new, next_at) select 'lever', 'old-' || n, 'Old ' || n, false, now() - n * interval '1 minute' from generate_series(1, 70) n;
+      insert into public.job_boards (system, slug, name, is_new, read_at) select 'lever', 'old-' || n, 'Old ' || n, false, now() - interval '2 days' - n * interval '1 minute' from generate_series(1, 70) n;
       insert into public.job_boards (system, slug, name) select 'lever', 'new-' || n, 'New ' || n from generate_series(1, 7) n;`);
     const first = (await claim()).boards;
     expect([first.filter(({ isNew }) => isNew).length, first.filter(({ isNew }) => !isNew).length]).toEqual([5, 60]);
@@ -308,19 +339,19 @@ describe('the database', () => {
     expect(await one(`select count(*)::int as n from public.jobs where url = $1 and posted_at = '2026-12-18' and edited_at = '2026-12-23'`, [miss.url])).toEqual({ n: 1 });
 
     // Open panels only hear of dates that changed.
-    await db.exec(`delete from realtime.messages; update public.job_boards set next_at = now()`);
+    await db.exec(`delete from realtime.messages; update public.job_boards set read_at = null`);
     expect((await claim()).boards.find(({ id }) => id === board!.id)!.datedAt).toMatch(/^2026-12-25/);
     await read([], [{ url: 'https://jobs.test/1', posted: '2026-12-19', edited: '2026-12-25' }]);
     expect((await db.query(`select 1 from realtime.messages where event = 'jobs'`)).rows).toEqual([]);
   });
-  test('a board that keeps failing waits longer, up to a day, and recovers', async () => {
-    const [board] = (await claim()).boards;
-    const waits: number[] = [];
-    for (let time = 0; time < 12; time++) {
-      await runAsService(db, 'select public.discover_fail($1, $2, $3)', [key, board!.id, 'It answered 500']);
-      waits.push((await one<{ wait: number }>('select extract(epoch from next_at - now())::int / 60 as wait from public.job_boards where id = $1', [board!.id])).wait);
-    }
-    expect([waits[0]! <= 10, waits[0]! >= 9, waits.at(-1)! <= 1440, waits.at(-1)! >= 1439]).toEqual([true, true, true, true]);
+  test('a board that fails waits for the next run, says why, and recovers', async () => {
+    const { boards } = await claim();
+    const [board] = boards;
+    for (let time = 0; time < 2; time++) await runAsService(db, 'select public.discover_fail($1, $2, $3)', [key, board!.id, 'It answered 500']);
+    await finish(boards);
+    await db.exec(`update public.job_boards set read_at = read_at - interval '11 minutes'`);
+    expect((await claim()).boards).toEqual([]);
+    expect(await one('select failures, last_error from public.job_boards where id = $1', [board!.id])).toEqual({ failures: 2, last_error: 'It answered 500' });
     await save(board!.id, []);
     expect(await one('select failures, last_error from public.job_boards where id = $1', [board!.id])).toEqual({ failures: 0, last_error: null });
   });

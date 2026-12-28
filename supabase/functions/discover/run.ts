@@ -36,6 +36,8 @@ export interface Read {
 export interface Store {
   save(board: string, read: Read): Promise<number>;
   fail(board: string, problem: string): Promise<void>;
+  /** The ones that were read to their end. The others are due again soon. */
+  done(boards: string[]): Promise<void>;
 }
 export interface World {
   fetch(url: string, init: RequestInit): Promise<Response>;
@@ -68,6 +70,7 @@ export async function discover(boards: DueBoard[], rules: Rules, store: Store, w
   const start = world.now();
   let left = MOST_JOBS;
   let [added, failed] = [0, 0];
+  const done: string[] = [];
 
   async function readHost(queue: DueBoard[]) {
     let last = -Infinity;
@@ -83,12 +86,13 @@ export async function discover(boards: DueBoard[], rules: Rules, store: Store, w
       return text;
     };
 
-    async function readBoard(board: DueBoard) {
+    /** Whether there's nothing left to look at in it. */
+    async function readBoard(board: DueBoard): Promise<boolean> {
       const answer = await get(askList(board), board.isNew || !board.datedAt ? null : board.etag);
       if (answer.status === 304) {
         await answer.body?.cancel();
         if (board.failures) await store.save(board.id, { etag: board.etag, seen: board.seen, isNew: false, jobs: [], misses: [], dates: [], datedAt: board.datedAt });
-        return;
+        return true;
       }
       const etag = answer.headers.get('etag');
       let page = readList(board, await body(answer));
@@ -105,7 +109,7 @@ export async function discover(boards: DueBoard[], rules: Rules, store: Store, w
       const { datedAt } = board;
       const isNews = (edited?: string) => !datedAt || (!!edited && Date.parse(edited) > Date.parse(datedAt));
       const dates = listed.filter(({ posted, edited }) => (posted || edited) && isNews(edited)).map(({ url, posted, edited }) => ({ url, posted, edited }));
-      if (datedAt && !dates.length && !fresh.length && !board.isNew && ids.size === seen.size && etag === board.etag && !board.failures) return;
+      if (datedAt && !dates.length && !fresh.length && !board.isNew && ids.size === seen.size && etag === board.etag && !board.failures) return true;
 
       const waiting = new Set<string>();
       const found = new Map<string, FoundJob>();
@@ -149,20 +153,23 @@ export async function discover(boards: DueBoard[], rules: Rules, store: Store, w
       const lastEdit = Math.max(...[...listed.map(({ edited }) => edited), datedAt].flatMap((moment) => (moment ? Date.parse(moment) : [])));
       // With some left to look at, the next round has to get the whole list again.
       added += await store.save(board.id, { etag: waiting.size ? null : etag, seen: [...ids].filter((id) => !waiting.has(id)), isNew: board.isNew && waiting.size > 0, jobs: [...found.values()], misses, dates, datedAt: new Date(Number.isFinite(lastEdit) ? lastEdit : world.now()).toISOString() });
+      return !waiting.size;
     }
 
     for (const board of queue) {
       try {
-        await readBoard(board);
+        if (await readBoard(board)) done.push(board.id);
       } catch (problem) {
-        // Out of time isn't the board's fault. It's due again soon anyway.
+        // Out of time isn't the board's fault. Without being done, it's due again soon.
         if (problem instanceof Late) return;
         failed++;
         await store.fail(board.id, problem instanceof Error ? problem.message : String(problem));
+        done.push(board.id);
       }
     }
   }
 
   await Promise.all([...Map.groupBy(boards, (board) => new URL(askList(board).url).host).values()].map(readHost));
+  if (done.length) await store.done(done);
   return { boards: boards.length, added, failed, seconds: Math.round((world.now() - start) / 1000) };
 }

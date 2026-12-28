@@ -179,7 +179,7 @@ describe('the database', () => {
   beforeEach(async () => {
     await db.exec(`truncate public.jobs, public.job_boards, public.job_misses cascade; truncate net.calls;
       update public.job_search set rules = '${JSON.stringify(RULES)}', function_url = 'https://project.test/discover', is_on = true;
-      insert into public.job_boards (system, slug, name, next_at) values ('lever', 'tidepool', 'Tidepool', 'infinity');
+      insert into public.job_boards (system, slug, name, read_at) values ('lever', 'tidepool', 'Tidepool', now());
       update public.job_services set has_key = false, is_on = false, used_month = 0, used_today = 0, used_on = current_date, searched = '{}', pending = '[]', busy_until = null, read_at = null, error = null;
       update public.job_times set counted_from = '-infinity', asked_at = null, is_by_hand = false, result = null, result_at = null, last_run = null, first_run = case every_minutes when 1440 then time '09:00' end;
       update public.job_search set quiet_from = null, quiet_to = null;`);

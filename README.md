@@ -281,8 +281,8 @@ how to go on are in `supabase/functions/career/texts.ts`, next to the tools they
 
 ### Finding jobs
 
-Each board is read every 10 minutes. The database's schedule starts the `discover` function every 2, if
-one is due, so each run only takes some of them:
+Each board is read twice a day, at a random time. The database's schedule starts the `discover` function every
+2 minutes, if one is due, so each run only takes some of them:
 
 1. **Claims** the boards that are due (`discover_claim`), up to 60, plus 5 that are new to the list. That
    keeps a run inside what a free function gets, 2 seconds of processing and 256 MB.
@@ -295,8 +295,10 @@ one is due, so each run only takes some of them:
    whether the filter is too strict, and the panel can keep one anyway. A row takes about 435 bytes.
 
 The studios and the filter's words are private, so they're only in `job_boards` and `job_search`, which
-the Owner and Admins see and edit in the panel. The key between the schedule and the function is made by the migration
-and stays in Vault.
+the Owner and Admins see and edit in the panel. A board that a run took and didn't get to the end of
+(`job_boards.tries`, `discover_done`) is taken again after 10 minutes, up to 3 times.
+
+The key between the schedule and the function is made by the migration and stays in Vault.
 
 ```bash
 npm run push
@@ -311,15 +313,17 @@ Nothing is read until that file is loaded, once. After that, the panel's Jobs pa
 `job_times` has a row for each source: the studios' boards, LinkedIn's emails and each service. All times
 are Brazil's (`job_local`), and so is the day a service's share is counted by.
 
-- **First and last run.** The boards and the emails are read 8, 10 or 12 minutes after the last time
-  (`job_soon`), between them (`job_is_open`). A service runs in the hour of the first one and then at each step
+- **Twice a day at most.** That's for the studios' boards and every site. Only TheirStack, which has a key and
+  is made for it, runs every 3 hours, and LinkedIn's emails come from my own inbox.
+- **First and last run.** The emails are read 8, 10 or 12 minutes after the last time (`job_soon`), between
+  them (`job_is_open`). A source with a window runs in the hour of the first one and then at each step
   after it, up to the last (`job_runs`). A run that was missed starts as soon as it can. Without times, it's all day.
 - **Random times, together.** Each hour has its own random minute, and every service read in that hour is read
   at it (`job_moment`). The ones read once a day also share the hour, a random one of the 4 after their first
-  run. Work With Indies is read twice: with those, and in the 4 hours that start 8 hours later. The times come from
+  run. The studios and the sites are read twice: with those, and in the 4 hours that start 8 hours later. The times come from
   `job_search.seed`, so they're known ahead, and `job_next_reads` tells the panel the next one of each.
 - **Shared settings.** `job_set_times` changes all that are read as often as each other, and the ones read once
-  or twice a day all start together.
+  or twice a day all start together, so only the Owner changes them.
 - **Quiet time** (`job_search.quiet_from`). No run starts in it. A search that already started is still
   collected.
 - **By hand** (`job_search_now`). It runs in the quiet time too, counts toward the limits and leaves the
@@ -412,8 +416,8 @@ hand, and nothing here sends anything.
 
 #### Job sites with a feed
 
-Remote Game Jobs, Work With Indies and GameJobs.co have a public feed, which `discover` reads every hour, or
-twice a day for Work With Indies (`sites.ts`). They're rows of `job_services` with no key and no limit, and they start off. Only the jobs that
+Remote Game Jobs, Work With Indies and GameJobs.co have a public feed, which `discover` reads twice a day
+(`sites.ts`). They're rows of `job_services` with no key and no limit, and they start off. Only the jobs that
 the feed didn't have last time (`seen`) are looked at, and a job's page is only opened when its title is one to
 look for, up to 15 in a run and one to four seconds apart. A refusal stops the run.
 

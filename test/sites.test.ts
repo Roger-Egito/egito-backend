@@ -275,7 +275,7 @@ describe('the database', () => {
       update public.job_times set counted_from = now() - interval '2 days'`);
   });
 
-  test('sites need no key, wait to be turned on, and are read every hour', async () => {
+  test('sites need no key, wait to be turned on, and are read twice a day', async () => {
     expect(await next()).toBeNull();
     expect(await runAs(db, OWNER, 'update public.job_services set is_on = true where via = any ($1) returning via, has_key, monthly_limit', [FEEDS])).toEqual(expect.arrayContaining(FEEDS.map((via) => ({ via, has_key: true, monthly_limit: null }))));
     expect([(await next())!.via, (await next())!.via, (await next())!.via, await next()]).toEqual([...FEEDS, null]);

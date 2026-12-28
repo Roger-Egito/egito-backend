@@ -27,7 +27,7 @@ const isTime = async (via: string, last: string, now: string) => {
   await db.query(`update public.job_times set counted_from = ($2 || '-03')::timestamptz where via = $1`, [via, last]);
   return (await one<{ due: boolean }>(`select public.job_is_time($1, ($2 || '-03')::timestamptz) as due`, [via, now])).due;
 };
-const isOpen = async (now: string) => (await one<{ open: boolean }>(`select public.job_is_open('studios', ($1 || '-03')::timestamptz) as open`, [now])).open;
+const isOpen = async (now: string) => (await one<{ open: boolean }>(`select public.job_is_open('linkedin', ($1 || '-03')::timestamptz) as open`, [now])).open;
 const job = (n: number) => ({ company: `Studio ${n}`, title: 'Tester', url: `https://tidepool.test/${n}`, place: 'Norway', text: '', reach: 'open', why: '', warnings: [] });
 
 beforeAll(async () => {
@@ -50,20 +50,18 @@ const runs = async (via: string, day = '2026-12-26') => (await db.query<{ at: st
 /** Some minutes after a moment. */
 const after = (at: string, minutes: number) => new Date(Date.parse(`${at.replace(' ', 'T')}Z`) + minutes * 60_000).toISOString().slice(0, 16).replace('T', ' ');
 
-test('each run is at a random minute of its hour, and what is read in an hour is read together', async () => {
+test('each run is at a random minute of its hour, known ahead', async () => {
   await times('theirstack', '09:00', '21:00');
-  const [own, hourly] = [await runs('theirstack'), await runs('gamejobs')];
-  expect(own.map((at) => at.slice(11, 13))).toEqual(['09', '12', '15', '18', '21']);
-  expect(hourly).toHaveLength(24);
-  expect(await runs('remotegamejobs')).toEqual(hourly);
-  expect(hourly).toEqual(expect.arrayContaining(own));
-  const minutes = [...hourly, ...(await runs('gamejobs', '2026-12-27'))].map((at) => Number(at.slice(14)));
-  expect(new Set(minutes).size).toBeGreaterThan(10);
+  const all = (await Promise.all(Array.from({ length: 14 }, (_, day) => runs('theirstack', `2026-12-${day + 10}`)))).flat();
+  expect(all.slice(0, 5).map((at) => at.slice(11, 13))).toEqual(['09', '12', '15', '18', '21']);
+  const minutes = all.map((at) => Number(at.slice(14)));
+  expect(new Set(minutes).size).toBeGreaterThan(15);
   // The schedule only looks at the even ones.
   expect(minutes.every((minute) => minute % 2 === 0)).toBe(true);
-  expect(await runs('gamejobs')).toEqual(hourly);
+  expect(await runs('theirstack', '2026-12-10')).toEqual(all.slice(0, 5));
 });
-test('the ones read once a day are read together, with the first of the two reads of Work With Indies', async () => {
+test('no site or studio is read more than twice a day, all together and at other times each day', async () => {
+  expect((await db.query(`select via from public.job_times where every_minutes < 480 order by via`)).rows).toEqual([{ via: 'linkedin' }, { via: 'theirstack' }]);
   const daily = ['bebity', 'fantastic', 'gamesjobsindex', 'reddit'];
   const seen = new Set<string>();
   for (let day = 1; day <= 28; day++) {
@@ -71,9 +69,9 @@ test('the ones read once a day are read together, with the first of the two read
     const [first, ...others] = await Promise.all(daily.map((via) => runs(via, on)));
     expect(first).toHaveLength(1);
     for (const other of others) expect(other).toEqual(first);
-    const twice = await runs('workwithindies', on);
+    const [twice, ...same] = (await Promise.all(['workwithindies', 'gamejobs', 'remotegamejobs', 'studios'].map((via) => runs(via, on)))) as [string[], ...string[][]];
+    for (const other of same) expect(other).toEqual(twice);
     expect([twice.length, twice[0]]).toEqual([2, first![0]]);
-    expect(await runs('gamejobs', on)).toEqual(expect.arrayContaining(twice));
     const [one, two] = twice.map((at) => at.slice(11)) as [string, string];
     expect([one >= '06:00' && one < '10:00', two >= '14:00' && two < '18:00']).toEqual([true, true]);
     seen.add(one);
@@ -113,33 +111,35 @@ test('without times it runs all day, and never in the quiet time', async () => {
 test('a time is changed for all that are read as often', async () => {
   const set = async () => Object.fromEntries((await db.query<{ via: string; at: string }>(`select via, coalesce(to_char(first_run, 'HH24'), '') || '-' || coalesce(to_char(last_run, 'HH24'), '') as at from public.job_times order by via`)).rows.map(({ via, at }) => [via, at]));
   await times('fantastic', '09:00', null);
-  await times('gamejobs', '08:00', '20:00');
-  expect(await set()).toEqual({ bebity: '09-', fantastic: '09-', gamesjobsindex: '09-', reddit: '09-', workwithindies: '09-17', gamejobs: '08-20', remotegamejobs: '08-20', theirstack: '-', linkedin: '-', studios: '-' });
-  await times('workwithindies', '10:00', null);
-  expect(await set()).toMatchObject({ fantastic: '10-', workwithindies: '10-18' });
+  await times('theirstack', '08:00', '20:00');
+  expect(await set()).toEqual({ bebity: '09-', fantastic: '09-', gamesjobsindex: '09-', reddit: '09-', workwithindies: '09-17', gamejobs: '09-17', remotegamejobs: '09-17', studios: '09-17', theirstack: '08-20', linkedin: '-' });
+  await times('studios', '10:00', null);
+  expect(await set()).toMatchObject({ fantastic: '10-', workwithindies: '10-18', theirstack: '08-20' });
 });
 test('tells when each one is next read', async () => {
   const all = async (user = OWNER) => Object.fromEntries((await runAs<{ via: string; next_at: Date | null }>(db, user, 'select * from public.job_next_reads()')).map(({ via, next_at }) => [via, next_at]));
-  await db.exec(`insert into public.job_boards (system, slug, name, next_at) values ('lever', 'tidepool', 'Tidepool', now() + interval '6 minutes')`);
+  // Nothing is planned for the studios without one.
+  expect((await all()).studios).toBeNull();
+  await db.exec(`insert into public.job_boards (system, slug, name) values ('lever', 'tidepool', 'Tidepool'); update public.job_alerts set linkedin_next_at = now() + interval '6 minutes'`);
   const told = await all();
   // It's the first moment that's due, and not a second before.
-  for (const via of ['bebity', 'fantastic', 'gamejobs', 'gamesjobsindex', 'reddit', 'remotegamejobs', 'theirstack', 'workwithindies']) {
+  for (const via of ['bebity', 'fantastic', 'gamejobs', 'gamesjobsindex', 'reddit', 'remotegamejobs', 'studios', 'theirstack', 'workwithindies']) {
     const [row] = (await db.query<{ is: boolean; was: boolean; ahead: boolean }>(`select public.job_is_time($1, $2) as is, public.job_is_time($1, $2::timestamptz - interval '1 second') as was, $2::timestamptz > now() as ahead`, [via, told[via]])).rows;
     expect([via, row]).toEqual([via, { is: true, was: false, ahead: true }]);
   }
-  expect(told.gamejobs).toEqual(told.remotegamejobs);
+  expect([told.gamejobs, told.remotegamejobs]).toEqual([told.studios, told.studios]);
   expect(told.fantastic).toEqual(told.gamesjobsindex);
   const minutes = (at: Date | null | undefined) => Math.round((at!.getTime() - Date.now()) / 60_000) || 0;
-  expect(minutes(told.studios)).toBe(6);
+  expect(minutes(told.linkedin)).toBe(6);
   // In the quiet time, it's when that ends.
   await db.exec(`update public.job_search set quiet_from = (public.job_local(now()) - interval '1 hour')::time, quiet_to = (public.job_local(now()) + interval '1 hour')::time`);
-  expect(minutes((await all()).studios)).toBe(60);
+  expect(minutes((await all()).linkedin)).toBe(60);
   await db.exec(`update public.job_search set quiet_from = null, quiet_to = null; update public.job_times set counted_from = now() - interval '2 days' where via = 'gamejobs'`);
   expect(minutes((await all()).gamejobs)).toBe(0);
   expect([Object.keys(await all(ADMIN)), Object.keys(await all(EDITOR))]).toEqual([['studios'], []]);
 });
-test("the studios' boards are read from the first run to the last", async () => {
-  await times('studios', '08:00', '23:50', ADMIN);
+test("LinkedIn's emails are read from the first run to the last", async () => {
+  await times('linkedin', '08:00', '23:50');
   expect([await isOpen('2026-12-26 07:59'), await isOpen('2026-12-26 08:00'), await isOpen('2026-12-26 23:59'), await isOpen('2026-12-27 00:00')]).toEqual([false, true, true, false]);
 });
 test('takes no time that breaks the rules', async () => {
@@ -157,7 +157,7 @@ test('takes no time that breaks the rules', async () => {
   await expect(times('fantastic', '09:00', '10:00')).rejects.toThrow('once or twice a day');
   await expect(times('nobody', null, null)).rejects.toThrow('no such source');
   // It names the ones in the way, and stays as it was.
-  await expect(quiet('21:00', '09:30')).rejects.toThrow('bebity, fantastic, gamesjobsindex, reddit, theirstack, workwithindies');
+  await expect(quiet('21:00', '09:30')).rejects.toThrow('bebity, fantastic, gamejobs, gamesjobsindex, reddit, remotegamejobs, studios, theirstack, workwithindies');
   await expect(quiet('21:00', null)).rejects.toThrow('job_search_quiet');
   await expect(quiet('21:00', '21:00')).rejects.toThrow('job_search_quiet');
   expect(await one('select quiet_from, quiet_to from public.job_search')).toEqual({ quiet_from: '23:00:00', quiet_to: '06:00:00' });
@@ -214,7 +214,7 @@ test('one that takes long tells when all of it is there', async () => {
   expect((await state('bebity')).result).toBe('2 new jobs');
 });
 test('searching all skips what is off, and the studios take as many runs as they need', async () => {
-  await db.exec(`insert into public.job_boards (system, slug, name, is_new, next_at, is_on) select 'lever', 'studio-' || n, 'Studio ' || n, false, now() + interval '1 day', n < 71 from generate_series(1, 71) n;
+  await db.exec(`insert into public.job_boards (system, slug, name, is_new, read_at, is_on) select 'lever', 'studio-' || n, 'Studio ' || n, false, now() - interval '1 minute', n < 71 from generate_series(1, 71) n;
     update public.job_services set is_on = false where via = 'fantastic'; update public.job_services set has_key = false where via = 'bebity'`);
   await search(null);
   expect((await db.query('select via from public.job_times where asked_at is not null order by via')).rows).toEqual([{ via: 'studios' }, { via: 'theirstack' }]);
@@ -226,6 +226,11 @@ test('searching all skips what is off, and the studios take as many runs as they
   await db.exec('update public.job_search set is_on = false');
   await expect(search(null)).rejects.toThrow('paused');
 });
+test("the studios' run is over once all were taken, and then the next one is told", async () => {
+  await db.exec(`insert into public.job_boards (system, slug, name, is_new, read_at) select 'lever', 'studio-' || n, 'Studio ' || n, false, now() - interval '3 days' from generate_series(1, 70) n; update public.job_times set counted_from = now() - interval '2 days' where via = 'studios'`);
+  const isAhead = async () => (await runAs<{ is: boolean }>(db, OWNER, `select next_at > now() as is from public.job_next_reads() where via = 'studios'`))[0]!.is;
+  expect([await isAhead(), await boards(), await isAhead(), await boards(), await isAhead(), await boards()]).toEqual([false, 60, false, 10, true, 0]);
+});
 test("LinkedIn's emails can be read by hand too", async () => {
   await db.exec(`update public.job_alerts set reads_linkedin = true, script_url = 'https://script.google.com/macros/s/x/exec', linkedin_next_at = 'infinity'`);
   const inbox = async () => (await runAsService<{ got: object | null }>(db, 'select public.discover_inbox($1) as got', [key]))[0]!.got;
@@ -236,13 +241,14 @@ test("LinkedIn's emails can be read by hand too", async () => {
   await runAsService(db, `select public.discover_inbox_read($1, '[]', '[]', 0, null)`, [key]);
   expect(await state('linkedin')).toEqual({ asked: false, result: 'No new jobs' });
 });
-test("Admins only see and change the studios' times, and Editors nothing", async () => {
+test("Admins only see the studios' times and search them, and Editors nothing", async () => {
   const seen = async (user: string) => (await runAs<{ via: string }>(db, user, 'select via from public.job_times order by via')).map(({ via }) => via);
   expect([await seen(OWNER), await seen(ADMIN), await seen(EDITOR)]).toEqual([['bebity', 'fantastic', 'gamejobs', 'gamesjobsindex', 'linkedin', 'reddit', 'remotegamejobs', 'studios', 'theirstack', 'workwithindies'], ['studios'], []]);
   await db.exec(`insert into public.job_boards (system, slug, name) values ('lever', 'tidepool', 'Tidepool')`);
   await search('studios', ADMIN);
   for (const via of ['theirstack', 'linkedin', null]) await expect(search(via, ADMIN)).rejects.toThrow('Only the Owner');
-  await expect(times('theirstack', '09:00', '21:00', ADMIN)).rejects.toThrow('Only the Owner');
+  // The studios' times are the ones of the Owner's sources too.
+  for (const via of ['theirstack', 'studios']) await expect(times(via, '09:00', null, ADMIN)).rejects.toThrow('Only the Owner');
   await expect(quiet('23:00', '06:00', ADMIN)).rejects.toThrow('Only the Owner');
   await expect(search('studios', EDITOR)).rejects.toThrow('Only the Owner and Admins');
   await expect(runAs(db, OWNER, `update public.job_times set first_run = '09:00'`)).rejects.toThrow('permission denied');
