@@ -6,6 +6,7 @@
  * never stops an edit somewhere else. The panel has the same rules, for what people type:
  * src/content/body.ts for a page's tags and src/cv/checks.ts for a CV.
  */
+import { z } from 'zod';
 import { wordPattern, type WordLists } from '../portfolio/words.ts';
 
 export interface Edit {
@@ -14,6 +15,10 @@ export interface Edit {
   /** How many places it's in, to change all of them. One when it's left out. */
   expected_count?: number;
 }
+
+/** Said by the tools that edit a text. */
+export const expected_count = z.int().min(1).optional().describe('Only to change every place old_text is in: how many there are. With another count, nothing is saved');
+export const edit = z.object({ old_text: z.string().min(1).describe('Exact text that is there once, no longer than it has to be'), new_text: z.string(), expected_count });
 
 export type Kind = 'cv' | 'layout' | 'post' | 'site';
 /** What a text is to the checks. A cover letter is a "cv" everywhere else, with a page of its own or as only text. */
@@ -135,6 +140,14 @@ export function openBrackets(text: string): string {
   return open.join('');
 }
 
+const dashesIn = (kind: Form, text: string) => count(text, kind === 'post' || kind === 'site' ? /[\u2013\u2014]|(?<=\s)--(?=\s)/g : /[\u2013\u2014]|(?<!-)---?(?!-)/g);
+
+/** What a text still has wrong that an edit didn't add, for the person to know of. It never stops a save. */
+export function olderProblems(kind: Form, before: string, after: string, lists: WordLists): string[] {
+  const words = wordsIn(kind, before, lists).filter((word) => wordsIn(kind, after, lists).includes(word));
+  return [...(words.length ? [`Words to avoid: ${words.join(', ')}.`] : []), ...(dashesIn(kind, before) && dashesIn(kind, after) ? ['A long dash.'] : [])];
+}
+
 /**
  * What's wrong with an edit. A problem in `stop` keeps it from being saved. One in `look` is
  * worth telling the person, who can have a reason for it. Whether the site builds with a page or a
@@ -144,8 +157,7 @@ export function checkEdit(kind: Form, before: string, after: string, lists: Word
   const stop: string[] = [];
   const look: string[] = [];
   for (const word of new Set(added(found(before, lists.never), found(after, lists.never)))) stop.push(`"${word}" has to stay private. Leave it out, and don't hint at it.`);
-  const dash = kind === 'post' || kind === 'site' ? /[\u2013\u2014]|(?<=\s)--(?=\s)/g : /[\u2013\u2014]|(?<!-)---?(?!-)/g;
-  if (count(after, dash) > count(before, dash)) stop.push('It adds a long dash. Rewrite the sentence without one.');
+  if (dashesIn(kind, after) > dashesIn(kind, before)) stop.push('It adds a long dash. Rewrite the sentence without one.');
   if (kind !== 'post' && kind !== 'site' && kind !== 'text' && openBrackets(after) && !openBrackets(before)) stop.push(`A bracket doesn't pair up in the code: ${openBrackets(after)}`);
 
   for (const { name, aliases, words } of lists.companies) {

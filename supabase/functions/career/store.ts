@@ -12,7 +12,7 @@ import type { Company } from '../portfolio/words.ts';
 import { contentTypeOf } from '../portfolio/logic.ts';
 import type { Draft } from './draft.ts';
 import type { Row } from './games.ts';
-import type { Application, FoundJobs, Jobs, PastAnswer, SavedAnswer, WaitingJob } from './jobs.ts';
+import type { AnswerNow, Application, FoundJobs, Jobs, PastAnswer, SavedAnswer, WaitingJob } from './jobs.ts';
 import type { Begun, DocumentText, Done, Drawn, Item, MadePdf, OpenRequest, Proposed, SentFile } from './requests.ts';
 import type { ContextFile } from './rules.ts';
 import type { Proposal, Store } from './server.ts';
@@ -203,6 +203,9 @@ export function databaseStore(asUser: SupabaseClient, admin: SupabaseClient, dra
     },
     async fit(request, { fit, notes, blockers, reach, category }) {
       rows(await asUser.rpc('claude_fit', { request, fit, notes, blockers, reach, category }));
+    },
+    async answers(request, ids) {
+      return rows<AnswerNow[]>(await asUser.rpc('claude_answers', { request, ids }));
     },
     async saveAnswers(request, answers, left) {
       return rows<SavedAnswer[]>(await asUser.rpc('claude_save_answers', { request, answers, left_to_do: left }));

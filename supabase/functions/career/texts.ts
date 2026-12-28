@@ -109,6 +109,11 @@ export function standing({ kind, instructions, files, talk, status, done, propos
   ];
 }
 
+/** What's wrong in a text that a save didn't add. */
+export const olderText = (problems: string[]) => (problems.length ? [`Already in the text before this save, so only tell the person, unless they asked you to check it: ${problems.join(' ')}`] : []);
+
+/** An opinion and a change are two things to ask for. */
+export const OPINION = "First see what their words ask for. If they ask for a change, make it. If they ask what you think, like whether it's good, give them that first, and save only what fixes a clear error or a broken rule. Any other wording you'd change is a suggestion for your answer, as it is and as you'd write it, and isn't saved.";
 /** This chat can end between two saves. */
 export const SAVING = "Don't write the new text in the chat and don't ask before each save, since they can revert any of it with one click. This chat can be cut off between two saves, so each one leaves the whole text correct as it is, with no sentence or list half done, and says in left_to_do what's still missing after it.";
 /** What a request that a chat starts can do, and how to go on with it. */

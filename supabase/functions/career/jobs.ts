@@ -9,11 +9,11 @@
  */
 import type { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
-import { checkEdit, type Kind } from './edits.ts';
+import { applyEdits, checkEdit, edit, type Kind, olderProblems } from './edits.ts';
 import { factNotes } from './facts.ts';
 import type { Item, OpenRequest, Requests } from './requests.ts';
 import { questionText, readForm, type FormQuestion } from './form.ts';
-import { ENDING, itemText, PANEL, quoted, SAVING, standing } from './texts.ts';
+import { ENDING, itemText, olderText, OPINION, PANEL, quoted, SAVING, standing } from './texts.ts';
 
 export const REACH = ['open', 'helps', 'ask', 'closed'] as const;
 export type Reach = (typeof REACH)[number];
@@ -136,6 +136,8 @@ export interface OpenJob extends OpenRequest {
   before_this: { company: string; title: string; status: string; applied_on: string | null; documents: { id: string; slot: string }[] }[];
 }
 
+/** An answer as it is, to check what a save would change in it. */
+export type AnswerNow = Pick<JobAnswer, 'id' | 'question' | 'version' | 'answer'>;
 export interface GivenAnswer {
   id?: string;
   version?: number;
@@ -182,6 +184,8 @@ export interface Jobs {
   /** The request for a job, waiting or new. */
   start(job: string, instructions?: string): Promise<string>;
   fit(request: string, given: { fit: number; notes: string; blockers?: Obstacle[]; reach?: Reach; category?: string }): Promise<void>;
+  /** The ones with these ids that the request can save. */
+  answers(request: string, ids: string[]): Promise<AnswerNow[]>;
   saveAnswers(request: string, answers: GivenAnswer[], left?: string): Promise<SavedAnswer[]>;
   pastAnswers(request: string, kind?: string): Promise<PastAnswer[]>;
 }
@@ -250,7 +254,7 @@ export async function jobText(request: string, open: OpenJob): Promise<string> {
 2. The CV: copy the closest main one with \`duplicate_item\`, then change the copy piece by piece with \`save_edit\`. Pick, reorder and reword what's there. Never add a fact.
 3. The cover letter, with \`create_item\` and a layout for letters, or with text_only true when it goes in an email or a form's box.
 4. The answers to the form's questions, with \`save_answers\`. \`past_answers\` has what was accepted for other jobs. What only the person can say goes in needs_input, never a guess.
-A request about a job changes only that job's CV, letter and answers. ${SAVING} ${ENDING} Nobody applies from here: a person reads it all and sends it.`,
+A request about a job changes only that job's CV, letter and answers. ${OPINION} ${SAVING} ${ENDING} Nobody applies from here: a person reads it all and sends it.`,
     ...post,
     ...library,
     ...applications,
@@ -487,7 +491,11 @@ export function addJobTools(server: McpServer, store: Requests & Jobs) {
     },
     async ({ job, follow_up, notes = [], why }) => {
       const lists = await store.wordLists();
-      const checks = [follow_up, ...notes.map(({ text }) => text)].flatMap((text) => (text ? [checkEdit('text', '', text, lists)] : []));
+      const now = await store.application(job);
+      const checks = [
+        ...(follow_up ? [checkEdit('text', now.waiting?.follow_up ?? now.follow_up, follow_up, lists)] : []),
+        ...notes.map(({ person, text }) => checkEdit('text', now.waiting?.notes?.[person] ?? now.people.find(({ id }) => id === person)?.note ?? '', text, lists)),
+      ];
       const problems = checks.flatMap(({ stop }) => stop);
       if (problems.length) throw new Error(`Nothing was saved:\n${problems.map((problem) => `- ${problem}`).join('\n')}`);
       const name = await store.say({ job, followUp: follow_up, notes: notes.length ? Object.fromEntries(notes.map(({ person, text }) => [person, text])) : undefined, why });
@@ -549,7 +557,7 @@ export function addJobTools(server: McpServer, store: Requests & Jobs) {
     'save_answers',
     {
       title: "Save answers to a form's questions",
-      description: "Saves answers for a job in the admin panel, one or a few at a time. A new question comes with its text. One that's there is changed by its id and version. Plain text, as it goes in the form.",
+      description: "Saves answers for a job in the admin panel, one or a few at a time. A new question comes with its text. One that's there is changed by its id and version, with edits for a part of it or answer for all of it. Plain text, as it goes in the form.",
       inputSchema: z.object({
         request,
         answers: z
@@ -559,7 +567,8 @@ export function addJobTools(server: McpServer, store: Requests & Jobs) {
               version: z.int().optional().describe('The version open_job gave, with an id'),
               question: z.string().min(1).max(2000).optional().describe('Word for word as the form asks it, for a new one'),
               kind: kind.optional(),
-              answer: z.string().max(20_000).optional(),
+              answer: z.string().max(20_000).optional().describe('All of its text, for a new one or to write it anew'),
+              edits: z.array(edit).min(1).max(20).optional().describe("To change parts of an answer that's there, in place of answer"),
               max_length: z.int().min(1).optional().describe('How many characters the form takes, if it says'),
               is_required: z.boolean().optional(),
               needs_input: z.string().max(500).optional().describe("What only the person can say, like which date they can start. Leave it out once that's known"),
@@ -572,18 +581,39 @@ export function addJobTools(server: McpServer, store: Requests & Jobs) {
       annotations: WRITES,
     },
     async ({ request, answers, left_to_do }) => {
-      const [lists, sources] = await Promise.all([store.wordLists(), store.sources(request)]);
-      const problems = answers.flatMap(({ id, version, question, answer = '', needs_input }) => {
-        const about = question ?? id ?? 'An answer';
-        if (id ? version === undefined : !question) return [`${about}: ${id ? 'an answer that exists needs its version' : 'a new one needs its question'}.`];
-        return [...checkEdit('text', '', answer, lists).stop, ...(answer.trim() || needs_input || id ? [] : ['it needs an answer, or needs_input to say what the person has to fill in.'])].map((problem) => `${about}: ${problem}`);
+      const ids = answers.flatMap(({ id }) => id ?? []);
+      const [lists, sources, before] = await Promise.all([store.wordLists(), store.sources(request), ids.length ? store.answers(request, ids) : []]);
+      const problems: string[] = [];
+      const ready = answers.map(({ edits, ...given }) => {
+        const { id, version, question, needs_input } = given;
+        const was = before.find((one) => one.id === id);
+        const refuse = (...found: string[]) => problems.push(...found.map((problem) => `${question ?? was?.question ?? id ?? 'An answer'}: ${problem}`));
+        const text = was?.answer ?? '';
+        const one = { given, was: text, now: given.answer ?? text };
+        if (id ? version === undefined : !question) refuse(id ? 'an answer that exists needs its version.' : 'a new one needs its question.');
+        else if (edits && (!id || given.answer !== undefined)) refuse(id ? 'give either edits or its whole answer.' : 'edits only change an answer that exists, by its id.');
+        // Someone changed it since, so nothing is made on it, and the save says what it says now.
+        else if (was && was.version !== version) return one;
+        else {
+          try {
+            if (edits && was) one.now = given.answer = applyEdits(text, edits, '');
+          } catch (problem) {
+            refuse((problem as Error).message.trim());
+          }
+          refuse(...checkEdit('text', text, one.now, lists).stop, ...(one.now.trim() || needs_input || id ? [] : ['it needs an answer, or needs_input to say what the person has to fill in.']));
+        }
+        return one;
       });
       if (problems.length) throw new Error(`Nothing was saved:\n${problems.map((problem) => `- ${problem}`).join('\n')}`);
-      const saved = await store.saveAnswers(request, answers, left_to_do);
-      const notes = saved.flatMap(({ id, version, question, saved: isSaved, max_length, answer: now }, index) => {
-        if (!isSaved) return [`- NOT saved, because someone changed it: ${question} (id ${id}). It's at version ${version} and says now:\n${quoted(now || '(nothing)')}\n  That's theirs, so it's the text to start from. Make only the change that was asked for in it, and never put an older one back.`];
-        const text = answers[index]!.answer ?? '';
-        const look = [...checkEdit('text', '', text, lists).look, ...factNotes(text, sources), ...(max_length && text.length > max_length ? [`It has ${text.length} characters and the form takes ${max_length}. Shorten it.`] : [])];
+      const saved = await store.saveAnswers(request, ready.map(({ given }) => given), left_to_do);
+      const notes = saved.flatMap(({ id, version, question, saved: isSaved, max_length, answer: says }, index) => {
+        if (!isSaved) return [`- NOT saved, because someone changed it: ${question} (id ${id}). It's at version ${version} and says now:\n${quoted(says || '(nothing)')}\n  That's theirs, so it's the text to start from. Make only the change that was asked for in it, and never put an older one back.`];
+        const { was, now } = ready[index]!;
+        const facts = factNotes(was, now, sources);
+        const [isLong, wasLong] = [now, was].map((text) => max_length !== null && text.length > max_length);
+        const length = `It has ${now.length} characters and the form takes ${max_length}.`;
+        const isLonger = isLong && !(wasLong && now.length <= was.length);
+        const look = [...checkEdit('text', was, now, lists).look, ...facts.added, ...(isLonger ? [`${length} Shorten it.`] : []), ...olderText([...olderProblems('text', was, now, lists), ...facts.older, ...(isLong && !isLonger ? [length] : [])])];
         return [`- saved: ${question} (id ${id}, version ${version})`, ...look.map((note) => `  ${note}`)];
       });
       return reply(`${notes.join('\n')}\nWhat's saved is on the job's page in the panel. Go on, or call finish_request.`);

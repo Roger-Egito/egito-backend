@@ -5,7 +5,8 @@
 import type { PGlite } from '@electric-sql/pglite';
 import { createMcpHandler } from '@modelcontextprotocol/server';
 import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from 'vitest';
-import { unsourced } from '../supabase/functions/career/facts.ts';
+import { factNotes, unsourced } from '../supabase/functions/career/facts.ts';
+import { changesIn } from '../supabase/functions/career/followUp.ts';
 import { shortPost } from '../supabase/functions/career/jobs.ts';
 import { careerServer } from '../supabase/functions/career/server.ts';
 import { databaseStore } from '../supabase/functions/career/store.ts';
@@ -668,6 +669,125 @@ describe('asking about one answer', () => {
     expect(await textOf(why)).toEqual({ answer: 'I really love tactics games.', version: 3 });
   });
 
+  describe('again', () => {
+    /** The rest of the test runs in one transaction, where now() stands still, so what was done moves back. */
+    const anHourLater = async () => {
+      await db.exec(`update public.claude_requests set asked_at = asked_at - interval '1 hour', started_at = started_at - interval '1 hour', heard_at = heard_at - interval '1 hour', finished_at = finished_at - interval '1 hour', opened_at = opened_at - interval '1 hour';
+        update public.claude_actions set made_at = made_at - interval '1 hour'; update public.claude_messages set said_at = said_at - interval '1 hour'`);
+    };
+    const DRAFT = 'I like tactics games. I made one in 2024. It is on my site.';
+    const EARLIER = /follows up on an earlier request/;
+    /** An answer Claude changed when it was asked to, and what the person did to it after. */
+    const askedBefore = async (theirs?: string) => {
+      const all = await two();
+      await anHourLater();
+      const first = await askAnswer(all.why, 'Say what I made.');
+      await call('open_request', { request: first });
+      await call('save_answers', { request: first, answers: [{ id: all.why, version: 1, answer: DRAFT }] });
+      await call('finish_request', { request: first, outcome: 'done', summary: 'It names the game now.' });
+      await anHourLater();
+      if (theirs) await as(ADMIN, 'update public.job_answers set answer = $2 where id = $1', [all.why, theirs]);
+      return { ...all, first };
+    };
+
+    test('with their edits, it says what was said, and only what changed since', async () => {
+      const { why } = await askedBefore('I like tactics games. I made one called Snake in 2024. It is on my site.');
+      const request = await askAnswer(why, 'I changed it. Is it good?');
+      const text = await call('open_request', { request });
+      expect(text).toMatch(/What they ask for:\n> I changed it\. Is it good\?[^]*follows up on an earlier request[^]*had asked:\n> Say what I made\.\nAnd you answered \(done\):\n> It names the game now\./);
+      expect(text).toMatch(/What changed in the answer to "Why us\?" since you last saved it[^\n]*\n- I made one in 2024\.\n\+ I made one called Snake in 2024\.\n\nThe rest of it was looked at already[^\n]*unless they ask for a full review/);
+      expect(text).toMatch(/If they ask what you think[^\n]*save only what fixes a clear error/);
+      // A chat that was cut off gets the same again, and so does the next one after an edit of Claude's own.
+      expect(await call('open_request', { request })).toBe(text);
+    });
+
+    test('without edits, it says that nothing changed', async () => {
+      const { why } = await askedBefore();
+      const text = await call('open_request', { request: await askAnswer(why, 'Shorter.') });
+      expect(text).toMatch(EARLIER);
+      expect(text).toContain('Nobody changed the answer to "Why us?" since you last saved it');
+      expect(text).not.toMatch(/What changed in|Someone changed this/);
+    });
+
+    test('the first time, there is nothing before it', async () => {
+      const { pay } = await two();
+      const text = await call('open_request', { request: await askAnswer(pay, 'Is it good?') });
+      expect(text).not.toMatch(EARLIER);
+      expect(text).not.toMatch(/What changed in|Nobody changed|looked at already/);
+      expect(text).toContain('If they ask what you think');
+    });
+
+    test('after an opinion with nothing saved, what counts is the text it was about', async () => {
+      const { why } = await askedBefore('I love tactics games. I made one in 2024. It is on my site.');
+      const second = await askAnswer(why, 'Is it good?');
+      await call('open_request', { request: second });
+      // Written while Claude reads, so it's news to it the next time.
+      await as(ADMIN, `update public.job_answers set answer = 'I love tactics games. I made one in 2024. See my site.' where id = $1`, [why]);
+      await call('finish_request', { request: second, outcome: 'done', summary: 'Yes. I would only cut the end.' });
+      await anHourLater();
+      const text = await call('open_request', { request: await askAnswer(why, 'And now?') });
+      expect(text).toMatch(/> Is it good\?\nAnd you answered[^]*since you last read it[^\n]*\n- It is on my site\.\n\+ See my site\.\n\n/);
+      expect(text).not.toContain('- I like tactics games.');
+    });
+
+    test('a reply in the same request says what changed too, but not the talk twice', async () => {
+      const { why, first } = await askedBefore('I like tactics games. It is on my site.');
+      await as(ADMIN, 'select public.claude_reply($1, $2, $3)', [first, 'Better?', JSON.stringify([{ kind: 'answer', item: why }])]);
+      const text = await call('open_request', { request: first });
+      expect(text).toMatch(/What changed in the answer[^\n]*\n- I made one in 2024\.\n\n/);
+      expect(text).not.toMatch(EARLIER);
+      expect(text.match(/It names the game now\./g)).toHaveLength(1);
+    });
+
+    test("says whose Claude it was, and that a change was reverted", async () => {
+      const { why, first } = await askedBefore();
+      // The panel puts the text back, and marks it.
+      await as(ADMIN, `update public.job_answers set answer = 'I like tactics games.' where id = $1`, [why]);
+      await db.query('update public.claude_actions set reverted_at = now() where request_id = $1', [first]);
+      const text = await call('open_request', { request: await askAnswer(why, 'Try again.', OTHER) }, OTHER);
+      expect(text).toMatch(/Ada had asked:[^]*And Claude, for Ada, answered/);
+      expect(text).toMatch(/since you last saved it, which someone reverted[^\n]*\n- I made one in 2024\.\n- It is on my site\./);
+    });
+
+    test('is the same for a CV that was asked about before', async () => {
+      const ask = (instructions: string) => as<{ id: string }>(ADMIN, 'insert into public.claude_requests (document_id, instructions) values ($1, $2) returning id', [main, instructions]).then(([made]) => made!.id);
+      const first = await ask('Name the game.');
+      expect(await call('open_request', { request: first })).not.toMatch(EARLIER);
+      await call('save_edit', { request: first, edits: [{ old_text: 'Led 3 programmers.', new_text: 'Led 3 programmers on Snake.' }] });
+      await call('finish_request', { request: first, outcome: 'done', summary: 'Named.' });
+      await anHourLater();
+      await type(main, 'Unity\n');
+      const text = await call('open_request', { request: await ask('Is it good now?') });
+      expect(text).toMatch(/> Name the game\.\nAnd you answered \(done\):\n> Named\.\n\nWhat changed in the CV since you last saved it[^\n]*\n- = Work\n- #project[^\n]*on Snake\.\]\n\+ Unity\n\n/);
+    });
+  });
+
+  test('changes a part of an answer and leaves the rest as it is', async () => {
+    const { why } = await two();
+    const request = await askAnswer(why);
+    const save = (more: object) => call('save_answers', { request, answers: [{ id: why, version: 1, ...more }] });
+    await expect(save({ edits: [{ old_text: 'strategy', new_text: 'x' }] })).rejects.toThrow(/Why us\?: Edit 1: its old_text isn't in the text/);
+    await expect(save({ edits: [{ old_text: 'like', new_text: 'love' }], answer: 'All of it.' })).rejects.toThrow(/either edits or its whole answer/);
+    await expect(call('save_answers', { request, answers: [{ question: 'New?', edits: [{ old_text: 'a', new_text: 'b' }] }] })).rejects.toThrow(/edits only change an answer that exists/);
+    expect(await save({ edits: [{ old_text: 'like', new_text: 'love' }, { old_text: 'games.', new_text: 'games a lot.' }] })).toContain('version 2');
+    expect(await textOf(why)).toEqual({ answer: 'I love tactics games a lot.', version: 2 });
+    // By then the person changed it, so the edit isn't made on their words.
+    expect(await save({ edits: [{ old_text: 'love', new_text: 'like' }] })).toMatch(/NOT saved[^]*version 2[^]*> I love tactics games a lot\./);
+  });
+
+  test('is only stopped or told about what a save adds, and hears of the rest apart', async () => {
+    const { why } = await two();
+    const OLD = 'I like games \u2014 a lot. I have 9 years of Rust. See https://old.example/a and Moon Farm.';
+    await as(ADMIN, 'update public.job_answers set answer = $2 where id = $1', [why, OLD]);
+    const request = await askAnswer(why);
+    const said = await call('save_answers', { request, answers: [{ id: why, version: 2, answer: OLD.replace('like', 'love') }] });
+    expect(said).toMatch(/- saved[^\n]*\n {2}Already in the text before this save[^\n]*"Moon Farm"[^\n]*long dash[^\n]*old\.example\/a[^\n]*number 9[^\n]*\n(?! {2})/);
+    await expect(call('save_answers', { request, answers: [{ id: why, version: 3, edits: [{ old_text: 'See', new_text: 'Yes \u2014 see' }] }] })).rejects.toThrow(/adds a long dash/);
+    const more = await call('save_answers', { request, answers: [{ id: why, version: 3, edits: [{ old_text: 'See', new_text: 'See https://new.example and' }] }] });
+    expect(more).toMatch(/\n {2}Not in the main CVs[^\n]*: the link https:\/\/new\.example\. If/);
+    expect(more.match(/new\.example/g)).toHaveLength(1);
+  });
+
   test('a deleted answer leaves its request with nothing to save', async () => {
     const { why, pay } = await two();
     const request = await askAnswer(why);
@@ -1264,11 +1384,22 @@ describe('what Claude writes to a company', () => {
   });
 });
 
+describe('what changed in a text', () => {
+  test('is told in sentences and lines, in the order they are in', () => {
+    expect(changesIn('One. Two. Three.\nFour.', 'One. 2. Three.\nFour. Five.')).toBe('- Two.\n+ 2.\n+ Five.');
+    expect(changesIn('A.\nB.\nC.', 'C.\nA.\nB.')).toBe('+ C.\n- C.');
+    expect(changesIn('One. Two.', 'One.\n\nTwo.')).toBe('');
+    expect(changesIn('', 'v1.5 is out! See a.b.')).toBe('+ v1.5 is out!\n+ See a.b.');
+  });
+});
+
 describe('facts', () => {
   const sources = ['#let size = 9pt\n#project("Snake", site("games/snake/"))[Led 4 programmers since 2023. Cut load times by 30%.]', 'Two years of studio work. See https://www.example.com/page_one/'];
   test('that no source has are named, with the sentence they are in', () => {
     expect(unsourced('I led 12 programmers. I cut load times by 30%.', sources)).toEqual(['the number 12 in "I led 12 programmers."']);
     expect(unsourced('#game("Pong") is at https://pong.example', sources)).toEqual(['the link https://pong.example', 'the name "Pong"']);
+    // What the text said before a save is apart from what the save adds.
+    expect(factNotes('I shipped 12 games.', 'I shipped 12 games in 40 days.', sources)).toEqual({ added: [expect.stringContaining('the number 40 in')], older: [expect.stringContaining('the number 12 in'), expect.stringContaining('"shipped"')] });
     // The same number about something else is another fact.
     expect(unsourced('I made 4 shooters.', sources)).toHaveLength(1);
   });

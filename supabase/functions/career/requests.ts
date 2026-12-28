@@ -12,17 +12,18 @@ import { z } from 'zod';
 import { contentTypeOf, heroReady } from '../portfolio/logic.ts';
 import type { WordLists } from '../portfolio/words.ts';
 import type { Draft } from './draft.ts';
-import { changeSets, checkEdit, type Edit, type Form, formOf, type Kind, wordsIn } from './edits.ts';
+import { changeSets, checkEdit, edit, type Edit, type Form, formOf, type Kind, wordsIn } from './edits.ts';
 import { factNotes } from './facts.ts';
 import { copyOf, coverOf, type Copy, Games, GAMES, imgOf, newPage, type NewRow, ownCoverOf, pageOf, pictureAt, type Row, slugFrom, TAGS, titleOf, type Value, withField, wrongFields } from './games.ts';
 import { focusText, MORE, type More } from './focus.ts';
+import { followUpText } from './followUp.ts';
 import { readForm } from './form.ts';
 import { isJob, jobParts, jobText } from './jobs.ts';
 import { backgroundOf, checkMade, folderOf, isMp4, mediaAt, mediaText, mediaOf, nameFrom, type Shown } from './media.ts';
 import { checkPage, tagsOf as pageTags } from './pages.ts';
 import type { Files } from './rules.ts';
 import { BACKGROUND, CVS, cvsOf, SITE, settingOf, siteProblems } from './site.ts';
-import { ATTACH, begun, commentsText, detailsText, editorOf, ENDING, howTo, IN_PORTFOLIO, itemText, listed, NOT_YET, nounOf, PANEL, proposedText, SAVING, standing, where } from './texts.ts';
+import { ATTACH, begun, commentsText, detailsText, editorOf, ENDING, howTo, IN_PORTFOLIO, itemText, listed, NOT_YET, nounOf, olderText, OPINION, PANEL, proposedText, SAVING, standing, where } from './texts.ts';
 
 interface Answer {
   body: string;
@@ -130,6 +131,10 @@ export interface OpenRequest extends Omit<Item, 'kind'> {
   before: string | null;
   /** The texts the person's last words are about, and whether someone changed one since Claude did. Null when it has to be read whole. */
   about?: { kind: Kind | 'answer'; item: string; is_changed: boolean }[] | null;
+  /** What was asked and answered in the last request about the same text. Null for a first one, and for one that has answers of its own. */
+  earlier?: { asked: string; answer: string | null; outcome: Outcome | null; /** Whose Claude it was, when it was someone else's. */ by: string | null } | null;
+  /** The texts it's about as Claude last had them: how it saved them, or how it read them for its last answer. */
+  had?: { kind: Kind | 'answer'; item: string; content: string; is_saved: boolean; is_reverted: boolean }[];
   /** For a request about one answer to a job's form, that answer, which is all it can save. */
   answer_id?: string | null;
   /** What was said before, when the person answered back: Claude's answers have an outcome. */
@@ -253,8 +258,9 @@ function shown(request: OpenRequest & { kind: Kind | null }): string {
   const item = kind === null ? null : ({ ...request, kind } as Item);
   return [
     ...standing(request, item ? `, with ${nounOf(item)} "${name}" open` : ''),
+    ...followUpText(request, (_, id) => (item?.id === id && item.content !== null ? { called: nounOf(item), content: item.content } : undefined)),
     `If you haven't yet in this conversation, call \`start\` with the task "${kind === 'post' || kind === 'site' ? kind : 'cv'}" now, then \`read_files\` for each project the change is about. Facts only come from there.`,
-    `Then do what's asked with these tools. The request can cover several CVs, layouts, games' pages and the site's settings: \`list_items\` and \`read_item\` find and show them. Texts change with \`save_edit\`, one paragraph or bullet point at a time, as soon as each is ready: the person watches it change in the panel. ${SAVING} Change only what the request and the comments ask for. ${ENDING}`,
+    `Then do what's asked with these tools. The request can cover several CVs, layouts, games' pages and the site's settings: \`list_items\` and \`read_item\` find and show them. Texts change with \`save_edit\`, one paragraph or bullet point at a time, as soon as each is ready: the person watches it change in the panel. ${OPINION} ${SAVING} Change only what the request and the comments ask for. ${ENDING}`,
     ...(item ? [detailsText(item).join(' '), howTo(item), commentsText(item.comments)] : []),
     ...(item?.layout ? [`===== Its layout, only to read =====\n${item.layout}`] : []),
     ...(before !== null ? [`===== The text from before those edits, only to compare =====\n${before}`] : []),
@@ -282,7 +288,7 @@ function closing(request: string, { done: all, proposed, is_for_job }: { done: D
     ...(proposed.length ? [proposedText(proposed)] : []),
     done.length
       ? `This is all that was saved for this request:\n${listed(done)}\nTell the person, in a few words of your own, what changed, that it's ${where(isForJob)} and waits there for them to review it. Don't say you did anything that isn't in that list. ${NOT_YET}`
-      : `Nothing was saved for this request${proposed.length ? ' besides that' : ', so nothing changed and nothing waits for a review'}. Tell the person exactly that${proposed.length ? '' : ', and why'}, in a few words of your own. Don't say or suggest that you changed anything.`,
+      : `Nothing was saved for this request${proposed.length ? ' besides that' : ', so nothing changed and nothing waits for a review'}. Tell the person exactly that${proposed.length ? '' : ', and why'}, in a few words of your own, with your answer if they asked what you think. Don't say or suggest that you changed anything.`,
     `Give them ${done.length ? 'these links' : 'this link'}:`,
     done.length ? `- Only what you changed, with buttons to revert it: ${PANEL}#/claude/${request}` : `- Your answer: ${PANEL}#/${is_for_job ? 'jobs' : 'changes'}`,
     ...items.flatMap(({ kind, item, name }) => (kind === 'answer' ? [] : [`- ${kind === 'site' ? settingOf(item).label : name}: ${editorOf(kind, item)}`])),
@@ -299,9 +305,6 @@ function base64(bytes: Uint8Array): string {
   for (let at = 0; at < bytes.length; at += 8192) text += String.fromCharCode(...bytes.subarray(at, at + 8192));
   return btoa(text);
 }
-
-/** Said by both tools that edit a text. */
-export const expected_count = z.int().min(1).optional().describe('Only to change every place old_text is in: how many there are. With another count, nothing is saved');
 
 export function addRequestTools(server: McpServer, store: Requests & Files, drawing = DRAWING) {
   const reply = (text: string) => ({ content: [{ type: 'text' as const, text }] });
@@ -357,12 +360,15 @@ export function addRequestTools(server: McpServer, store: Requests & Files, draw
     return now as Item & { content: string; sha: string | null };
   };
 
-  /** What the checks say after a save: the words, and how the CV came out if a panel is open to draw it. */
-  const checked = async (request: string, kind: Form, id: string, text: string | null, lists: WordLists, isForJob = false): Promise<string> => {
+  /** What the checks say after a save: the words, the facts it adds to what the text said `before`, and how the CV came out if a panel is open to draw it. */
+  const checked = async (request: string, kind: Form, id: string, text: string | null, lists: WordLists, isForJob = false, before = ''): Promise<string> => {
     const words = text === null ? [] : wordsIn(kind, text, lists);
     const notes = text === null ? [] : [words.length ? `Words to avoid that are in the whole text: ${words.join(', ')}.` : 'Words to avoid: none in the whole text.'];
     if (kind === 'post' || kind === 'site') return notes.join('\n');
-    if (isForJob && text !== null) notes.push(...factNotes(text, await store.sources(request)));
+    if (isForJob && text !== null) {
+      const { added, older } = factNotes(before, text, await store.sources(request));
+      notes.push(...added, ...olderText(older));
+    }
     let drawn = await store.drawn(request, id);
     for (let waited = 0; drawn.missing && drawn.is_open && waited < drawing.wait; waited += drawing.step) {
       await pause();
@@ -421,7 +427,7 @@ export function addRequestTools(server: McpServer, store: Requests & Files, draw
       });
       if (!isSaved) continue;
       const notes = look.length ? `\nWorth a look:\n${look.map((problem) => `- ${problem}`).join('\n')}` : '';
-      return reply(`Saved. It's ${where(now.for_job)}, and in the editor of anyone who has it open. ${NOT_YET}${notes}\n${[...builds, await checked(request, formOf(now), now.id, next.body, lists, now.for_job)].join('\n')}${goOn}`);
+      return reply(`Saved. It's ${where(now.for_job)}, and in the editor of anyone who has it open. ${NOT_YET}${notes}\n${[...builds, await checked(request, formOf(now), now.id, next.body, lists, now.for_job, now.content)].join('\n')}${goOn}`);
     }
     throw new Error('Nothing was saved, because someone is changing the text right now. Wait a moment and try again.');
   };
@@ -578,7 +584,7 @@ export function addRequestTools(server: McpServer, store: Requests & Files, draw
         request,
         kind: z.enum(['cv', 'layout', 'post', 'site']).describe(`${CV_OR_POST}, or ${SETTING}`).optional(),
         id: id.optional(),
-        edits: z.array(z.object({ old_text: z.string().min(1).describe('Exact text that is there once, no longer than it has to be'), new_text: z.string(), expected_count })).min(1).max(20),
+        edits: z.array(edit).min(1).max(20),
         cvs_affected,
         left_to_do,
       }),
@@ -825,11 +831,11 @@ export function addRequestTools(server: McpServer, store: Requests & Files, draw
     'finish_request',
     {
       title: 'Finish a request',
-      description: "Ends the request with your answer, which the panel shows over the text and on its Changes page until the person closes it. Call it once everything asked for is saved, and also when you can't go on or need to know something first. If the person then asks for more in this conversation, just save again and finish again.",
+      description: "Ends the request with your answer, which the panel shows over the text and on its Changes page until the person closes it. Call it once everything asked for is saved or answered, and also when you can't go on or need to know something first. If the person then asks for more in this conversation, just save again and finish again.",
       inputSchema: z.object({
         request,
         outcome: z.enum(OUTCOMES).describe('"done" when all of it is done, "partly" when some of it is, "blocked" when something keeps you from doing it, "question" when you need an answer to go on. The person can answer the last two in the panel'),
-        summary: z.string().min(1).max(2000).describe("Your whole answer to the person, in plain text and short paragraphs: what you did, what you left and why, or your question with what each answer would lead to"),
+        summary: z.string().min(1).max(2000).describe("Your whole answer to the person, in plain text and short paragraphs: what you did, what you left and why, or your question with what each answer would lead to. When they asked what you think, that comes first, then what you fixed, then each wording you'd change, as it is and as you'd write it"),
       }),
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
     },

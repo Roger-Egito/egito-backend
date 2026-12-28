@@ -48,11 +48,20 @@ export function unsourced(text: string, sources: string[]): string[] {
   return [...new Set(found)];
 }
 
-/** What to look at in a job's text after a save. */
-export function factNotes(text: string, sources: string[]): string[] {
-  const claims = unsourced(text, sources);
-  return [
-    ...(claims.length ? [`Not in the main CVs or the career context, as far as a search can tell: ${claims.join(', ')}. If it's about Roger, find it with \`search\` or take it out. If it's about the company, the job post has to say it.`] : []),
-    ...(/\bshipped\b/i.test(text) ? ['It says "shipped". That\'s only for what the public can get today.'] : []),
-  ];
+const NOWHERE = 'Not in the main CVs or the career context, as far as a search can tell: ';
+const shippedIn = (text: string) => text.match(/\bshipped\b/gi)?.length ?? 0;
+
+/** What to look at in a job's text after a save: what the save added, and apart from it what the text said before. */
+export function factNotes(before: string, text: string, sources: string[]): { added: string[]; older: string[] } {
+  // What the text said already is no news, so it counts as a source here.
+  const added = unsourced(text, [...sources, before]);
+  const older = unsourced(text, sources).filter((claim) => !added.includes(claim));
+  const isShipped = shippedIn(text) > shippedIn(before);
+  return {
+    added: [
+      ...(added.length ? [`${NOWHERE}${added.join(', ')}. If it's about Roger, find it with \`search\` or take it out. If it's about the company, the job post has to say it.`] : []),
+      ...(isShipped ? ['It says "shipped". That\'s only for what the public can get today.'] : []),
+    ],
+    older: [...(older.length ? [`${NOWHERE}${older.join(', ')}.`] : []), ...(!isShipped && shippedIn(text) ? ['It says "shipped", which is only for what the public can get today.'] : [])],
+  };
 }

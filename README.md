@@ -211,8 +211,13 @@ small copy of it if it's a picture.
 - **Replies:** the panel says which texts a reply is about (`claude_messages.about`), and `open_request`
   gives only those, the person's words, a summary and the rules for them (`focus.ts`). The rest is named, with
   how to open it. The rules come from the "Editing" lists in `START.md`, which can name one section of a file (`rules.ts`).
+- **Follow-ups:** a request about a text Claude worked on before says what was asked and answered then, and what
+  changed in the text since Claude last saved or read it (`followUp.ts`, `claude_earlier` and `claude_had`), so only that is
+  checked again. What it read without saving is kept with its answer (`claude_messages.had`).
 - **One answer:** a request made with `job_ask_answer` has an `answer_id`. It opens with only that answer, and
   `claude_check_scope` refuses to save anything else for it.
+- **What a save adds:** the checks compare the new text with the one that's there. Only what's added stops a save or
+  gets a warning, and older problems are named apart. `save_answers` takes pieces of an answer, like `save_edit`.
 - **Checks:** each save answers with the words to avoid in the whole text, the page count and the
   compile errors. The Typst compiler doesn't fit in an Edge Function, so an open panel draws the CV
   and reports back (`claude_checks`). The save waits up to 12 seconds for that, and says "Not

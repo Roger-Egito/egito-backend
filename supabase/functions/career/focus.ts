@@ -3,10 +3,11 @@
  * about some of its texts: their words, what was done, those texts as they are now and the rules for them. Everything else is only named, with
  * how to open it, so a small change doesn't load a whole application again.
  */
+import { followUpText } from './followUp.ts';
 import { answerText, isJob, type JobAnswer } from './jobs.ts';
 import type { Done, Item, OpenRequest } from './requests.ts';
 import { editingOf, type Files, rulesFor } from './rules.ts';
-import { ENDING, filesText, holdsText, itemText, listed, nounOf, pdfsText, proposedText, quoted, SAVING } from './texts.ts';
+import { ENDING, filesText, holdsText, itemText, listed, nounOf, OPINION, pdfsText, proposedText, quoted, SAVING } from './texts.ts';
 
 /** What `open_request` gives on top of that, when it's asked for. */
 export const MORE = ['post', 'conversation', 'answers', 'form', 'library', 'applications', 'all'] as const;
@@ -40,12 +41,16 @@ export async function focusText(request: string, open: OpenRequest & { about: No
     `This is ${job ? `about the application for ${job.job.title} at ${job.job.company}` : 'a request from the admin panel'}. Its id is ${request}, which every tool here takes. ${isOne ? 'It\'s about one answer to its form, and can only save that one. ' : ''}${asked.length ? 'You worked on it before, and the person wrote back. ' : ''}This is all you need for that, so don't load the rest unless their words call for it.`,
     `${asked.length ? 'What they say now' : 'What they ask for'}:\n${quoted(asked.length ? asked.join('\n\n') : open.instructions)}`,
     ...(answer ? [`What you had answered them (${answer.outcome}):\n${quoted(answer.body)}`] : []),
+    ...followUpText(open, (_, id) => {
+      const [text, one] = [items.find((item) => item.id === id), answers.find((item) => item.id === id)];
+      return text && text.content !== null ? { called: `${nounOf(text)} "${text.name}"`, content: text.content } : one && { called: `the answer to "${one.question}"`, content: one.answer };
+    }),
     ...(done.length ? [`What was done for this request so far, which stays:\n${listed(onceEach(done))}`] : []),
     ...(left ? [`What was left to do at the last save:\n${quoted(left)}`] : []),
     ...holdsText(holds),
     ...(proposed.length ? [proposedText(proposed)] : []),
     ...pdfsText(pdfs),
-    `Do only that, with ${tools}. Change only the words that it takes, and leave the rest of the text as it is. Never add a fact, a number or a name that isn't in these texts, in the person's words or in the career files: \`search\` finds one there, and if it's nowhere, ask. ${SAVING} ${ENDING}`,
+    `Do only that, with ${tools}. ${OPINION} Change only the words that it takes, and leave the rest of the text as it is. Never add a fact, a number or a name that isn't in these texts, in the person's words or in the career files: \`search\` finds one there, and if it's nowhere, ask. ${SAVING} ${ENDING}`,
     ...(await rulesFor(store, kinds)),
     ...items.map((item) => `===== ${nounOf(item).replace(/^t/, 'T')} "${item.name}" =====\n${[...(isChanged(item.id) ? [CHANGED] : []), itemText(item, { withLayout: false })].join('\n\n')}`),
     ...(answers.length ? [`===== ${answers.length === 1 ? 'The answer' : 'The answers'} =====\n${answers.map((one) => [...(isChanged(one.id) ? [CHANGED] : []), answerText(one)].join('\n')).join('\n')}`] : []),
