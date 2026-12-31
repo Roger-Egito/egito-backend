@@ -25,11 +25,12 @@ const EDITING = {
   answer: ['editing an answer', 'job search'],
   cv: ['editing a cv', 'cv'],
   letter: ['editing a letter', 'cv'],
+  email: ['editing an email', 'job search'],
   post: ['editing a page', 'post'],
   site: ['editing the site', 'site'],
 } as const satisfies Record<string, readonly [string, Task]>;
 export type Editing = keyof typeof EDITING;
-export const editingOf = ({ kind, purpose }: Pick<Done, 'kind' | 'purpose'>): Editing => (kind === 'answer' || kind === 'post' ? kind : kind === 'cv' || kind === 'layout' ? (purpose === 'letter' ? 'letter' : 'cv') : 'site');
+export const editingOf = ({ kind, purpose }: Pick<Done, 'kind' | 'purpose'>): Editing => (kind === 'answer' || kind === 'post' ? kind : kind === 'cv' || kind === 'layout' ? (purpose === 'letter' || purpose === 'email' ? purpose : 'cv') : 'site');
 
 interface Source {
   path: string;

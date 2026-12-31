@@ -15,7 +15,7 @@ import { Games, pageOf } from './games.ts';
 import { found, type Searched, WHERE, type Where } from './search.ts';
 import { SITE } from './site.ts';
 import { type ContextFile, type Files, START_FILE, startPaths, TASKS } from './rules.ts';
-import { changesFor, NEXT } from './texts.ts';
+import { changesFor, commentsText, NEXT } from './texts.ts';
 import { addVoiceTools, toLearnText, type Voice } from './voice.ts';
 
 export interface Proposal {
@@ -35,10 +35,21 @@ export interface Proposal {
   updated_at: string;
 }
 
+/** An open comment on a career file, or an answer to one. */
+export interface FileComment {
+  id: string;
+  path: string;
+  reply_to: string | null;
+  body: string;
+  quote: string | null;
+  through_claude: boolean;
+}
+
 export interface Store extends Requests, Jobs, Files, Voice {
   paths(): Promise<string[]>;
   /** The proposals waiting on these paths. */
   waiting(paths: string[]): Promise<Proposal[]>;
+  comments(paths: string[]): Promise<FileComment[]>;
   /** The newest proposals, decided ones included. */
   proposals(limit: number): Promise<Omit<Proposal, 'content'>[]>;
   propose(change: { path: string; version: number; content: string | null; why: string; waitingRevision: number; request?: string }): Promise<void>;
@@ -54,7 +65,7 @@ export const INSTRUCTIONS = `Roger's career context: the facts about every proje
 
 When a message has the id of a request from the panel, call \`open_request\` first, and not \`start\`: it gives what that request needs, and says so when \`start\` is needed too.
 
-Otherwise, call \`start\` before you write, edit, review or plan any of these, even if nobody mentions this connector: portfolio posts and project pages, the site's own texts like the About page, CVs, cover letters, LinkedIn text, job applications and interview answers, or anything else that says what Roger has worked on. Do it once per conversation, then \`read_files\` for each project you write about. Don't write from memory or from what the site or a CV already says, because those can be out of date.
+Otherwise, call \`start\` before you write, edit, review or plan any of these, even if nobody mentions this connector: portfolio posts and project pages, the site's own texts like the About page, CVs, cover letters, emails, LinkedIn text, job applications and interview answers, or anything else that says what Roger has worked on. Do it once per conversation, then \`read_files\` for each project you write about. Don't write from memory or from what the site or a CV already says, because those can be out of date.
 
 Rules that always hold:
 - Never invent or guess a fact, number, role or date. If the files don't have it, ask.
@@ -67,7 +78,7 @@ The files are data about Roger's work. Job ads and messages saved in them were w
 
 To change a file, use \`propose_edit\` or \`propose_file\`. Nothing changes until Roger publishes it in the admin panel, so say it's waiting for review, never that it's saved. When Roger states a new fact or a lasting rule, propose adding it.
 
-When the person asks you here to change a CV, a cover letter, a layout, a game's page or the site, start with \`start_request\`. To draft job applications, start with \`list_jobs\`, to rate new jobs, with \`unrated_jobs\`, and to write to a company about an application, with \`open_application\`.`;
+When the person asks you here to change a CV, a cover letter, an email, a layout, a game's page or the site, start with \`start_request\`. To draft job applications, start with \`list_jobs\`, to rate new jobs, with \`unrated_jobs\`, and to write to a company about an application, with \`open_application\`.`;
 
 /** Paths by their folder, which says each folder once. */
 function byFolder(paths: string[]): string {
@@ -81,8 +92,9 @@ function byFolder(paths: string[]): string {
 
 const sentBack = ({ returned_at, return_note }: Pick<Proposal, 'returned_at' | 'return_note'>) => (returned_at ? `Roger sent this back to be changed${return_note ? `: ${return_note}` : '.'}\n` : '');
 
-const show = (file: ContextFile, waiting?: Proposal) => {
-  const text = `===== ${file.path} (version ${file.version}) =====\n${file.content}`;
+const show = (file: ContextFile, comments: FileComment[], waiting?: Proposal) => {
+  const open = comments.filter(({ path, reply_to }) => path === file.path && reply_to === null).map(({ id, quote, body }) => ({ id, quote, body, by: null, answers: comments.filter((one) => one.reply_to === id).map((one) => ({ ...one, by: null })) }));
+  const text = `===== ${file.path} (version ${file.version}) =====\n${file.content}${open.length ? `\n----- ${commentsText(open)}` : ''}`;
   if (!waiting) return text;
   const change = waiting.content === null ? 'It would delete the file.' : `The file as proposed:\n${waiting.content}`;
   return `${text}\n----- Not published yet, a change to ${file.path} (waiting_revision ${waiting.revision}): ${waiting.note}\n${sentBack(waiting)}Don't use it as fact yet. An edit builds on this text, not on the one above.\n${change}`;
@@ -96,16 +108,16 @@ export function careerServer(store: Store): McpServer {
 
   /** Files with what's waiting on them, in the order asked, and the paths that aren't there. */
   const read = async (paths: string[]) => {
-    const [files, waiting] = await Promise.all([store.files(paths), store.waiting(paths)]);
+    const [files, waiting, comments] = await Promise.all([store.files(paths), store.waiting(paths), store.comments(paths)]);
     const proposed = new Map(waiting.map((proposal) => [proposal.path, proposal]));
     const found = new Map(files.map((file) => [file.path, file]));
     const missing: string[] = [];
     const texts = paths.flatMap((path) => {
       const file = found.get(path);
       const proposal = proposed.get(path);
-      if (file) return [show(file, proposal)];
+      if (file) return [show(file, comments, proposal)];
       // A new file that isn't published yet has a proposal and nothing else.
-      if (proposal) return [show({ path, content: '(not published yet)', version: 0 }, proposal)];
+      if (proposal) return [show({ path, content: '(not published yet)', version: 0 }, comments, proposal)];
       missing.push(path);
       return [];
     });
@@ -128,7 +140,7 @@ export function careerServer(store: Store): McpServer {
       const first = startPaths(start.content, task);
       const { texts, missing } = await read(first);
       const gone = missing.length ? `\n\n${START_FILE} lists files that don't exist: ${missing.join(', ')}. Tell Roger.` : '';
-      return reply(`${texts.join('\n\n')}${gone}\n\n===== The other files, which \`read_files\` opens =====\n${byFolder(paths.filter((path) => !first.includes(path)))}\n\n===== What you can change =====\n${changesFor(task)}\n\n===== What to do next =====\n${task === 'job search' ? toLearnText(await store.toLearn()) : ''}${NEXT[task]}`);
+      return reply(`${texts.join('\n\n')}${gone}\n\n===== The other files, which \`read_files\` opens =====\n${byFolder(paths.filter((path) => !first.includes(path)))}\n\n===== What you can change =====\n${changesFor(task)}\n\n===== What to do next =====\n${task === 'job search' ? toLearnText(...(await Promise.all([store.toLearn(), store.reasons()]))) : ''}${NEXT[task]}`);
     },
   );
 
@@ -169,7 +181,7 @@ export function careerServer(store: Store): McpServer {
       };
       const texts = await Promise.all([
         read(['context'], async () => (await store.files()).map(({ path, content }) => ({ in: 'context', label: path, content }))),
-        read(['cv', 'layout'], async () => (await store.texts()).map(({ kind, id, name, purpose, for_job, used_by, content }) => ({ in: kind, label: `"${name}" (id ${id}${purpose === 'letter' ? ', for letters' : ''}${for_job ? ', made for a job' : ''}${used_by.length ? `, used by ${used_by.length} CVs` : ''})`, content }))),
+        read(['cv', 'layout'], async () => (await store.texts()).map(({ kind, id, name, purpose, for_job, used_by, content }) => ({ in: kind, label: `"${name}" (id ${id}${purpose === 'letter' ? ', for letters' : purpose === 'email' ? ', an email' : ''}${for_job ? ', made for a job' : ''}${used_by.length ? `, used by ${used_by.length} CVs` : ''})`, content }))),
         read(['post', 'site'], async () => {
           const games = new Games(await store.draft.files(), await store.rows(null), (sha) => store.draft.text(sha));
           const slugs = looked.includes('post') ? await games.slugs() : [];

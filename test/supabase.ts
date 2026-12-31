@@ -12,10 +12,11 @@ type Run = (sql: string, params: unknown[]) => Promise<{ r: unknown }[]>;
 /** The person's own client. `before` runs ahead of each call, with the function's name. */
 export const userClient = (run: Run, before?: (name: string) => Promise<unknown>) =>
   ({
-    // The only table read as one here is the career files, with no change waiting on any.
+    // The only tables read as such here are the career files, with no change waiting on any, and their comments.
     from: () => ({
       select: () => ({
         eq: () => ({ in: async () => ({ data: [], error: null }) }),
+        in: (_: string, paths: string[]) => ({ eq: () => ({ order: async () => ({ data: (await run(`select coalesce(jsonb_agg(to_jsonb(n) order by n.created_at), '[]') as r from public.context_notes n where n.path = any ($1) and not n.done`, [paths]))[0]!.r, error: null }) }) }),
         order: () => {
           const read = async (paths: string[] | null) => ({ data: (await run(`select coalesce(jsonb_agg(jsonb_build_object('path', f.path, 'content', f.content, 'version', f.version) order by f.path), '[]') as r from public.context_files f where $1::text[] is null or f.path = any ($1)`, [paths]))[0]!.r, error: null });
           return { in: (_: string, paths: string[]) => read(paths), then: (done: (all: unknown) => unknown, failed: (problem: unknown) => unknown) => read(null).then(done, failed) };

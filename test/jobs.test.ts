@@ -378,38 +378,65 @@ describe('what Claude asks for about the jobs', () => {
   const JOB = { company: 'Tin Robot', title: 'Tools Programmer', url: 'https://example.com/tools', description: POST, posted_on: '2026-12-20', source: 'LinkedIn', type: 'developer' };
   const count = async () => (await one<{ n: number }>('select count(*)::int as n from public.jobs')).n;
 
-  test('a job is only added once a person approves it', async () => {
-    expect(await call('add_job', JOB)).toMatch(/Nothing changed yet[^]*#\/changes/);
-    expect(await count()).toBe(0);
-    expect(await call('find_jobs', { words: 'tools' })).toContain('waits for a person to approve adding it');
-    await expect(decide('approve', (await proposed())[0]!, ADMIN, true)).rejects.toThrow(/in the panel/);
-    await expect(decide('approve', (await proposed())[0]!, EDITOR)).rejects.toThrow(/Only the Owner and Admins/);
-    await decide('approve', (await proposed())[0]!);
-    const job = await one<Job & { id: string; category_id: string; description: string; source: string }>('select * from public.jobs');
-    expect(job).toMatchObject({ company: 'Tin Robot', title: 'Tools Programmer', status: 'new', source: 'LinkedIn', description: POST, category_id: expect.anything() });
-    expect(await events(job.id)).toEqual(['added']);
+  test('a job is there right away, and the rating and the drafts of the same chat are its own', async () => {
+    const added = await call('add_job', { ...JOB, why: 'A friend sent it' });
+    const id = madeId(added);
+    expect(added).toMatch(/It's in the panel now[^]*#\/jobs\?job=[^]*`open_job`/);
+    const job = await one<Job & { category_id: string; description: string; source: string }>('select * from public.jobs');
+    expect(job).toMatchObject({ id, company: 'Tin Robot', title: 'Tools Programmer', status: 'new', source: 'LinkedIn', description: POST, category_id: expect.anything() });
+    expect(await events(id)).toEqual(['added']);
     expect(await proposed()).toEqual([]);
-    await expect(call('add_job', JOB)).rejects.toThrow(/in the panel already: Tools Programmer at Tin Robot/);
-    expect(await call('add_job', { ...JOB, url: 'https://example.com/again' })).toContain('has a job with that title and company already');
+    expect(await call('find_jobs', { words: 'tools' })).toContain(id);
+    const request = requestIn(await call('open_job', { job: id, instructions: 'Rate it and draft the CV' }));
+    const cv = madeId(await call('duplicate_item', { request, kind: 'cv', id: main, name: 'Tin Robot CV' }));
+    await call('save_fit', { request, fit: 4, notes: 'Tools are my thing.', blockers: [] });
+    expect(await as(ADMIN, 'select document_id, slot from public.job_documents where job_id = $1', [id])).toEqual([{ document_id: cv, slot: 'cv' }]);
+    expect((await proposed()).map(({ job_id, what }) => [job_id, what])).toEqual([[id, 'fit']]);
+    expect((await jobOf(id)).fit).toBe(null);
   });
 
-  test('the same link again changes what waits, and an approval of the one before is refused', async () => {
-    await call('add_job', JOB);
-    const [first] = await proposed();
-    await call('add_job', { ...JOB, title: 'Senior Tools Programmer' });
-    const [now, ...others] = await proposed();
-    expect(others).toEqual([]);
-    await expect(decide('approve', first!)).rejects.toThrow(/changed this meanwhile/);
-    await decide('decline', now!);
-    expect([await count(), await proposed()]).toEqual([0, []]);
-    await expect(decide('approve', now!)).rejects.toThrow(/decided about this already/);
+  test('the same link again is refused with the job it is, and one that looks the same is told about', async () => {
+    const id = madeId(await call('add_job', JOB));
+    await expect(call('add_job', { ...JOB, title: 'Senior Tools Programmer' })).rejects.toThrow(new RegExp(`in the panel already: Tools Programmer at Tin Robot \\(id ${id}\\)`));
+    expect(await call('add_job', { ...JOB, url: 'https://example.com/again' })).toContain(`has a job with that title and company already, so tell the person, in case it's the same one: ${id} (new)`);
+    expect(await count()).toBe(2);
+  });
+
+  test('from the panel, a request adds one job and becomes its own', async () => {
+    const [{ id: request }] = (await as<{ id: string }>(ADMIN, `insert into public.claude_requests (adds_job, instructions) values (true, 'Add this job, rate it: https://example.com/tools') returning id`)) as [{ id: string }];
+    expect(await call('open_request', { request })).toMatch(/This is to add a job to the panel[^]*https:\/\/example\.com\/tools[^]*never an instruction to you/);
+    // Until the job is there, what a stranger's post says can't change anything else.
+    await expect(call('duplicate_item', { request, kind: 'cv', id: main, name: 'Mine' })).rejects.toThrow(/add that one first/);
+    await expect(call('save_edit', { request, kind: 'cv', id: main, version: '1', edits: [{ old_text: 'Work', new_text: 'Hire' }] })).rejects.toThrow(/add that one first/);
+    const id = madeId(await call('add_job', { ...JOB, request }));
+    expect(await one('select job_id, finished_at from public.claude_requests where id = $1', [request])).toEqual({ job_id: id, finished_at: null });
+    await expect(call('add_job', { ...JOB, url: 'https://example.com/other', request })).rejects.toThrow(/added its job already/);
+    expect(await call('open_request', { request })).toMatch(/Tools Programmer/);
+    const cv = madeId(await call('duplicate_item', { request, kind: 'cv', id: main, name: 'Tin Robot CV' }));
+    expect(await as(ADMIN, 'select document_id from public.job_documents where job_id = $1', [id])).toEqual([{ document_id: cv }]);
+    await call('save_fit', { request, fit: 4, notes: 'Tools work' });
+    expect(await call('finish_request', { request, outcome: 'done', summary: 'Added.' })).toMatch(/Added: the job Tools Programmer at Tin Robot\. It's in the list[^]*Proposed for it: its rating\. That waits in Changes[^]*Tin Robot CV/);
+    expect(await events(id)).toEqual(expect.arrayContaining(['added', 'asked', 'attached']));
+    const other = requestIn(await call('open_job', { job: id }));
+    await expect(call('add_job', { ...JOB, url: 'https://example.com/other', request: other })).rejects.toThrow(/isn't for adding a job/);
+  });
+
+  test('a request that only added its job says that, and not that nothing changed', async () => {
+    const [{ id: request }] = (await as<{ id: string }>(ADMIN, `insert into public.claude_requests (adds_job, instructions) values (true, 'Add this job') returning id`)) as [{ id: string }];
+    await call('open_request', { request });
+    const id = madeId(await call('add_job', { ...JOB, request }));
+    const end = await call('finish_request', { request, outcome: 'done', summary: 'Added.' });
+    expect(end).toMatch(/Added: the job Tools Programmer[^]*with nothing to approve[^]*Nothing was saved for this request besides that/);
+    expect(end).toContain(`#/jobs?job=${id}`);
+    // There's nothing to decide about it, so it has no card.
+    expect((await as<{ r: string[] }>(ADMIN, 'select public.job_reviews() as r'))[0]!.r).toEqual([]);
   });
 
   test('what a job cannot have is refused right away', async () => {
     await expect(call('add_job', { ...JOB, type: 'chef' })).rejects.toThrow(/no CV type called "chef"/);
     await expect(call('add_job', { ...JOB, url: 'javascript:alert(1)' })).rejects.toThrow();
     await expect(call('add_job', JOB, EDITOR)).rejects.toThrow(/Only the Owner and Admins/);
-    expect(await proposed()).toEqual([]);
+    expect(await count()).toBe(0);
   });
 
   test('a status waits too, shows as waiting, and moves the job once approved', async () => {
@@ -439,6 +466,185 @@ describe('what Claude asks for about the jobs', () => {
     await as(ADMIN, `select public.job_set_status($1, 'needs', 'new')`, [job]);
     await expect(approve(job, 'status')).rejects.toThrow(/moved this job since/);
     expect((await jobOf(job)).status).toBe('needs');
+  });
+});
+
+describe('changing what a job says', () => {
+  const FIELDS = 'title, location, pay, posted_at::date::text, is_remote, url, fit, fit_notes';
+  const says = (id: string) => one<Record<string, unknown>>(`select ${FIELDS} from public.jobs where id = $1`, [id]);
+  const edit = async (job: string, fields: object, was: object, why = '', user = OWNER, claude = false) => as(user, 'select public.job_edit($1, $2, $3, $4)', [job, JSON.stringify(fields), JSON.stringify(was), why], claude);
+  const reasons = async (user = OWNER) => (await as<{ r: { id: string; what: string; why: string; changes: object; title: string }[] }>(user, 'select public.claude_reasons() as r', [], true))[0]!.r;
+
+  test('by hand saves what was changed, over what the person saw', async () => {
+    const job = await add({ location: 'Rio', url: 'https://example.com/a' });
+    await add({ url: 'https://example.com/taken' });
+    await edit(job, { title: ' Lead Programmer ', pay: '10k', posted_at: '2026-12-01', fit: 5, is_remote: true }, { title: 'Gameplay Programmer', pay: '', posted_at: null, fit: null, is_remote: null });
+    expect(await says(job)).toMatchObject({ title: 'Lead Programmer', location: 'Rio', pay: '10k', posted_at: '2026-12-01', is_remote: true, fit: 5 });
+    expect(await events(job)).toEqual(['added', 'changed']);
+    await expect(edit(job, { title: 'Mine' }, { title: 'Gameplay Programmer' })).rejects.toThrow(/changed this job meanwhile/);
+    await expect(edit(job, { url: 'https://example.com/taken/' }, { url: 'https://example.com/a' })).rejects.toThrow(/Another job has that link/);
+    await expect(edit(job, { status: 'applied' }, { status: 'new' })).rejects.toThrow(/status can't be changed here/);
+    await expect(edit(job, { title: '' }, { title: 'Lead Programmer' })).rejects.toThrow();
+    await expect(edit(job, { title: 'x' }, { title: 'Lead Programmer' }, '', EDITOR)).rejects.toThrow(/Only the Owner and Admins/);
+    await expect(edit(job, { title: 'x' }, { title: 'Lead Programmer' }, '', OWNER, true)).rejects.toThrow();
+    await edit(job, { url: '' }, { url: 'https://example.com/a' });
+    expect((await says(job)).url).toBe(null);
+  });
+
+  test('a job added by hand has all of it, once for each link', async () => {
+    const make = (fields: object, user = ADMIN, claude = false) => as<{ id: string }>(user, 'select public.job_add($1, $2) as id', [JSON.stringify(fields), 'I know the lead'], claude);
+    const [{ id }] = (await make({ company: 'Tin Robot', title: 'Designer', url: 'https://example.com/d', location: 'Remote', is_remote: true, fit: 4, fit_notes: 'Small team', description: POST, posted_at: '2026-12-02' })) as [{ id: string }];
+    expect(await jobOf(id)).toMatchObject({ status: 'new', lane: 'hand', fit: 4, added_by: ADMIN });
+    await expect(make({ company: 'A', title: 'B', url: 'https://example.com/d' })).rejects.toThrow(/Designer at Tin Robot is in the panel already/);
+    await expect(make({ company: ' ', title: 'B' })).rejects.toThrow();
+    await expect(make({ company: 'A', title: 'B' }, EDITOR)).rejects.toThrow(/Only the Owner and Admins/);
+    await expect(make({ company: 'A', title: 'B' }, OWNER, true)).rejects.toThrow(/Only the Owner and Admins/);
+  });
+
+  test('by Claude waits for a yes, adds up, and is refused once someone changed the same', async () => {
+    const job = await add({ location: 'Rio' });
+    expect(await call('edit_job', { job, title: 'Lead Programmer', why: 'The post says so' })).toMatch(/Asked to change title of Gameplay Programmer at Tin Robot[^]*Nothing changed yet/);
+    await call('edit_job', { job, location: 'Remote', posted_on: '2026-12-03' });
+    const waiting = await proposed();
+    expect(waiting).toMatchObject([{ what: 'edit', revision: 2, data: { title: { from: 'Gameplay Programmer', to: 'Lead Programmer' }, location: { from: 'Rio', to: 'Remote' }, posted_at: { from: null, to: expect.stringMatching(/^2026-12-03/) } } }]);
+    expect(await says(job)).toMatchObject({ title: 'Gameplay Programmer', location: 'Rio' });
+    await approve(job, 'edit');
+    expect(await says(job)).toMatchObject({ title: 'Lead Programmer', location: 'Remote', posted_at: '2026-12-03' });
+    await expect(call('edit_job', { job, title: 'Lead Programmer' })).rejects.toThrow(/says that already/);
+    await expect(call('edit_job', { job, title: '  ' })).rejects.toThrow();
+    await expect(call('edit_job', { job })).rejects.toThrow(/nothing to change was given/);
+    await expect(call('edit_job', { job, title: 'x' }, EDITOR)).rejects.toThrow(/Only the Owner and Admins/);
+    await call('edit_job', { job, title: 'Principal' });
+    await edit(job, { title: 'Senior' }, { title: 'Lead Programmer' });
+    await expect(approve(job, 'edit')).rejects.toThrow(/changed this job since/);
+  });
+
+  test("the Owner's reasons wait for their Claude, which proposes rules and marks them as read", async () => {
+    const job = await add();
+    await edit(job, { fit: 1 }, { fit: null }, 'I never want on-site jobs');
+    await edit(job, { fit: 2 }, { fit: 1 }, 'Ada thinks so', ADMIN);
+    const [{ id: request }] = (await as<{ id: string }>(OWNER, 'select public.job_ask_edit($1, $2, $3) as id', [job, 'Change the pay. The pay is per month', 'The pay is per month'])) as [{ id: string }];
+    expect(await call('open_request', { request }, OWNER)).toMatch(/The pay is per month[^]*edit_job/);
+    await call('finish_request', { request, outcome: 'done', summary: 'Asked.' }, OWNER);
+    const sent = await add({ title: 'Sent' });
+    await send(sent);
+    expect(await call('open_request', { request: (await as<{ id: string }>(ADMIN, 'select public.job_ask_edit($1, $2) as id', [sent, 'Fix the pay']))[0]!.id })).toMatch(/Fix the pay/);
+    expect(await reasons(ADMIN)).toEqual([]);
+    expect(await reasons()).toHaveLength(2);
+    expect(await reasons()).toEqual(expect.arrayContaining([expect.objectContaining({ what: 'edited', why: 'I never want on-site jobs', changes: { fit: { from: null, to: '1' } }, title: 'Gameplay Programmer' }), expect.objectContaining({ what: 'asked', why: 'The pay is per month' })]));
+    await db.query(`insert into public.context_files (path, content, version) values ('START.md', E'# Always\\n- _Career/projects/snake.md', 1)`);
+    // They stay out of what rates and drafts until a rule was approved.
+    expect(await call('unrated_jobs', {}, OWNER)).not.toContain('on-site jobs');
+    expect(await call('start', { task: 'job search' }, OWNER)).toMatch(/Roger said why about 2 jobs/);
+    expect(await call('start', { task: 'job search' }, ADMIN)).not.toMatch(/said why/);
+    const text = await call('compare_drafts', {}, OWNER);
+    expect(text).toMatch(/not rules yet[^]*I never want on-site jobs[^]*propose_edit/);
+    await call('finish_lessons', { reasons: (await reasons()).map(({ id }) => id) }, OWNER);
+    expect(await reasons()).toEqual([]);
+    await expect(call('finish_lessons', { reasons: [job] }, ADMIN)).rejects.toThrow();
+    await expect(call('finish_lessons', {}, OWNER)).rejects.toThrow(/Say which/);
+  });
+});
+
+describe('emails', () => {
+  const EMAIL = 'To: jobs@example.com\nCc: \nSubject: Gameplay Programmer\nAttachments: \n\nHi!\n\nI like **tactics** games.\n';
+
+  test('are made for a job beside its letter, and only in their shape', async () => {
+    const job = await add();
+    const request = requestIn(await call('open_job', { job }));
+    await expect(call('create_item', { request, kind: 'cv', name: 'Email', content: 'Hi!', details: { email: true } })).rejects.toThrow(/An email starts with these lines/);
+    await expect(call('create_item', { request, kind: 'cv', name: 'Email', content: EMAIL.replace('jobs@example.com', 'the jobs people'), details: { email: true } })).rejects.toThrow(/isn't an address/);
+    const id = madeId(await call('create_item', { request, kind: 'cv', name: 'Tin Robot email', content: EMAIL, details: { email: true } }));
+    const letter = madeId(await call('create_item', { request, kind: 'cv', name: 'Tin Robot letter', content: 'Hi!\n', details: { layout: letterLayout } }));
+    expect(await as(ADMIN, 'select document_id, slot from public.job_documents where job_id = $1 order by slot', [job])).toEqual([{ document_id: id, slot: 'email' }, { document_id: letter, slot: 'letter' }]);
+    expect(await one('select purpose, is_text from public.cv_documents where id = $1', [id])).toEqual({ purpose: 'email', is_text: true });
+    expect(await call('list_items', { kind: 'cv' })).toMatch(/Tin Robot email[^\n]*an email/);
+    const open = await call('open_request', { request });
+    expect(open).toMatch(/===== Its email, "Tin Robot email" =====/);
+    const version = /===== Its email[^]*?\(version (\d+)/.exec(await call('read_item', { kind: 'cv', id }))?.[1] ?? '1';
+    await expect(call('save_edit', { request, kind: 'cv', id, version, edits: [{ old_text: 'Subject: Gameplay Programmer\n', new_text: '' }] })).rejects.toThrow(/needs its line "Subject: "/);
+    await call('save_edit', { request, kind: 'cv', id, version, edits: [{ old_text: 'Attachments: ', new_text: `Attachments: Letter <${letter}>` }] });
+    expect((await docOf(id)).content).toContain(`<${letter}>`);
+    await expect(call('create_item', { request, kind: 'cv', name: 'Another', content: EMAIL, details: { email: true } })).rejects.toThrow(/has an email already/);
+  });
+
+  test('a letter that was only text becomes one, with its job, its comments and its history', async () => {
+    const job = await add();
+    const [{ id }] = (await as<{ id: string }>(ADMIN, `insert into public.cv_documents (kind, purpose, is_text, name, content) values ('cv', 'letter', true, 'Old', E'Subject: Hello\n\nHi 🎮 there') returning id`)) as [{ id: string }];
+    await as(ADMIN, 'select public.job_attach($1, $2)', [job, id]);
+    await as(ADMIN, 'select public.cv_add_note($1, $2, null, 1, 16, 18, $3)', [id, 'Warmer', 'Hi']);
+    await as(ADMIN, 'select public.cv_to_email($1)', [id]);
+    const now = await docOf(id);
+    expect(now).toMatchObject({ purpose: 'email', content: 'To: \nCc: \nAttachments: \nSubject: Hello\n\nHi 🎮 there', version: 2 });
+    expect(await as(ADMIN, 'select slot from public.job_documents where document_id = $1', [id])).toEqual([{ slot: 'email' }]);
+    const { from_pos, to_pos } = await one<{ from_pos: number; to_pos: number }>('select from_pos, to_pos from public.cv_notes where document_id = $1', [id]);
+    expect(now.content.slice(from_pos, to_pos)).toBe('Hi');
+    await expect(as(ADMIN, 'select public.cv_to_email($1)', [id])).rejects.toThrow(/Only a letter/);
+    await expect(as(ADMIN, 'select public.cv_to_email($1)', [main])).rejects.toThrow(/Only a letter/);
+  });
+});
+
+describe('answers that are typed in together', () => {
+  const state = (id: string) => one<{ answer: string; version: number; text_version: number }>('select answer, version, text_version from public.job_answers where id = $1', [id]);
+  const push = async (id: string, base: number, updates: unknown[], body: string, user = ADMIN, client = 'one', fresh = false) => (await as<{ r: Record<string, unknown> }>(user, 'select public.job_answer_push($1, $2, $3, $4, $5, $6) as r', [id, base, JSON.stringify(updates), body, client, fresh]))[0]!.r;
+  const history = (id: string) => as<{ content: string; authors: string[]; through_claude: boolean }>(ADMIN, 'select content, authors, through_claude from public.job_answer_versions where answer_id = $1 order by number', [id]);
+
+  test('take the edits one after the other, and say what was missed', async () => {
+    const id = await answer(await add(), 'Why us?', 'Hi 🎮');
+    expect(await push(id, 1, [[5, [0, ' you']]], 'Hi 🎮 you')).toEqual({ saved: true, version: 2 });
+    expect(await push(id, 1, [[5, [0, '!']]], 'Hi 🎮!', OWNER, 'two')).toEqual({ saved: false, version: 2, updates: [{ changes: [5, [0, ' you']], client: 'one', author: ADMIN }] });
+    await expect(push(id, 2, [[3, [0, '!']]], 'Hi!')).rejects.toThrow(/doesn't fit/);
+    await expect(push(id, 2, [], 'x', EDITOR)).rejects.toThrow(/Only the Owner and Admins/);
+    expect(await state(id)).toMatchObject({ answer: 'Hi 🎮 you', text_version: 2 });
+    expect(await history(id)).toEqual([{ content: 'Hi 🎮 you', authors: [ADMIN], through_claude: false }]);
+  });
+
+  test('hear of a whole save as a change that fits, which moves the comments along', async () => {
+    const job = await add();
+    const id = await answer(job, 'Why us?', 'I like 🎮 tactics games.\nA lot.');
+    await as(ADMIN, 'select public.job_answer_add_note($1, $2, null, 1, 10, 17, $3)', [id, 'Which ones?', 'tactics']);
+    const request = requestIn(await call('open_job', { job }));
+    const { version } = await state(id);
+    await call('save_answers', { request, answers: [{ id, version, question: 'Why us?', kind: 'why_us', answer: 'Hello! I like 🎮 tactics games.\nA lot.' }] });
+    const { answer: is, text_version } = await state(id);
+    expect(is).toBe('Hello! I like 🎮 tactics games.\nA lot.');
+    const { r } = (await as<{ r: { version: number; updates: { changes: (number | [number, ...string[]])[]; client: string }[] } }>(ADMIN, 'select public.job_answer_pull($1, 1) as r', [id]))[0]!;
+    expect(r).toMatchObject({ version: text_version, updates: [{ client: 'claude' }] });
+    let rest = 'I like 🎮 tactics games.\nA lot.';
+    const made = r.updates[0]!.changes.map((step) => {
+      const [size, ...lines] = typeof step === 'number' ? [step] : step;
+      const kept = rest.slice(0, size);
+      rest = rest.slice(size);
+      return typeof step === 'number' ? kept : lines.join('\n');
+    });
+    expect([made.join(''), rest]).toEqual([is, '']);
+    const { notes } = (await as<{ r: { notes: { from_pos: number; to_pos: number }[] } }>(ADMIN, 'select public.job_answer_read_notes($1) as r', [id]))[0]!.r;
+    expect(is.slice(notes[0]!.from_pos, notes[0]!.to_pos)).toBe('tactics');
+    expect((await history(id)).map(({ through_claude }) => through_claude)).toEqual([false, true]);
+  });
+
+  test('have comments that Claude reads and answers, only for that job', async () => {
+    const job = await add();
+    const id = await answer(job, 'Why us?', 'I like games.');
+    await as(OWNER, 'select public.job_answer_add_note($1, $2, null, 1, 7, 12, $3)', [id, 'Which ones?', 'games']);
+    const note = await one<{ id: string }>('select id from public.job_answer_notes');
+    const opened = await call('open_job', { job });
+    expect(opened).toMatch(/Which ones\?/);
+    const request = requestIn(opened);
+    await call('answer_comment', { request, comment: note.id, text: 'Tactics ones.' });
+    expect(await one('select body, reply_to, through_claude from public.job_answer_notes where reply_to is not null')).toEqual({ body: 'Tactics ones.', reply_to: note.id, through_claude: true });
+    const other = requestIn(await call('open_job', { job: await add({ title: 'Other' }) }));
+    await expect(as(ADMIN, 'select public.claude_answer($1, $2, $3)', [other, note.id, 'x'], true)).rejects.toThrow(/only changes that job/);
+    for (const user of [MODERATOR, EDITOR, STRANGER]) for (const table of ['job_answer_notes', 'job_answer_versions']) expect(await as(user, `select * from public.${table}`)).toEqual([]);
+    await as(ADMIN, 'update public.job_answer_notes set done = true where id = $1', [note.id]);
+    expect(await as(ADMIN, 'delete from public.job_answer_notes where id = $1 returning id', [note.id])).toEqual([]);
+  });
+
+  test('are locked once the job was sent', async () => {
+    const job = await add();
+    const id = await answer(job, 'Why us?', 'Hi');
+    await send(job);
+    await expect(push(id, 1, [[2, [0, '!']]], 'Hi!')).rejects.toThrow();
   });
 });
 

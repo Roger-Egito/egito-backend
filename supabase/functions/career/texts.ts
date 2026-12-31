@@ -25,7 +25,7 @@ export const WAITS = (request: string) => `It waits for them now, on the Changes
 export const ATTACH = (request: string) => `A picture or a clip that was only sent in this chat doesn't reach this connector. The person attaches it to this request in the panel, with "Attach a file": ${requestPage(request)}. Once they say they did, open_request has its number.`;
 export const NOT_YET = "It isn't on the site, and there's nothing to commit, push, download or paste.";
 const THE: Record<Kind | 'media' | 'pdf', string> = { cv: 'the CV', layout: 'the CV layout', post: 'the page of the game', site: "the site's settings", media: 'the picture or clip', pdf: "the site's PDF of the CV" };
-export const nounOf = ({ kind, purpose }: Pick<Done, 'kind' | 'purpose'>) => (kind === 'answer' ? 'the answer to' : purpose !== 'letter' ? THE[kind] : kind === 'layout' ? 'the cover letter layout' : 'the cover letter');
+export const nounOf = ({ kind, purpose }: Pick<Done, 'kind' | 'purpose'>) => (kind === 'answer' ? 'the answer to' : purpose === 'email' ? 'the email' : purpose !== 'letter' ? THE[kind] : kind === 'layout' ? 'the cover letter layout' : 'the cover letter');
 const DID: Record<Done['action'], string> = { edit: 'edited', create: 'made', rename: 'renamed', details: 'changed the details of', layout: 'changed the layout of', delete: 'deleted' };
 export const listed = (done: Done[]) => done.map(({ action, kind, purpose, item, name, affects, reverted_at }) => `- ${kind === 'media' && action === 'create' ? 'added' : kind === 'pdf' ? 'made' : DID[action]} ${nounOf({ kind, purpose })} "${kind === 'site' ? settingOf(item).label : name}" (id ${item})${affects.length ? `, which ${affects.length} CVs use` : ''}${reverted_at ? '. Someone reverted this since, so leave it that way unless the request says otherwise' : ''}`).join('\n');
 
@@ -41,7 +41,8 @@ const commentText = ({ id, quote, body, by, answers }: Item['comments'][number])
 const HOW: Record<Exclude<Form, 'site'>, string> = {
   cv: "It's Typst code. Change the words, and leave the function calls as they are. If its page is one page long, it has to stay that way. Each save says how many it has.",
   letter: "It's a cover letter in Typst code. Change the words, and leave the function calls as they are. Each paragraph and bullet stays on one line. It has to fit on one page. Each save says how many it has.",
-  text: "It's a cover letter as only text, for an email or a form's box. It goes out exactly as it's written, so there's no Typst code or Markdown in it: an empty line between paragraphs, \"- \" for a bullet, and links written out.",
+  email: `It's an email. Its first lines are "To: ", "Cc: ", "Subject: " and "Attachments: ", then an empty line and what it says. To and Cc have only addresses. Attachments are documents of the panel, each as "Its name <its id>", with commas between them. What it says is plain paragraphs with an empty line between them, and only this for its look: **bold**, *italic*, [the words of a link](https://...) and "- " at the start of a line for a bullet. The panel puts it in a clean layout for the person to copy to Outlook, and they send it. It opens with a greeting on a line of its own and ends with a closing line and the name, with the links and ways to reach the person under it.`,
+  text: "It's a cover letter as only text, for a form's box. It goes out exactly as it's written, so there's no Typst code or Markdown in it: an empty line between paragraphs, \"- \" for a bullet, and links written out.",
   layout: "It's Typst code that every CV or letter using it shares.",
   post: 'It\'s a page of the portfolio in MDX. The fields are between the two lines of ---, and the write-up after them. The cover is the picture that img says, by its path from the folder of the games, like ./snake/win.webp. Each <Work> and <Media> tag stays on a line of its own, with an empty line after it opens and before it closes.',
 };
@@ -62,10 +63,10 @@ export function filesText(kind: Kind, files: OpenRequest['files']): string {
 }
 
 /** What an item is besides its text. */
-export function detailsText({ kind, id, sent, deleted, category, folder, tags, template, layout_name, used_by, text_only }: Item): string[] {
+export function detailsText({ kind, id, sent, deleted, category, folder, tags, template, layout_name, used_by, text_only, purpose }: Item): string[] {
   return [
     `Its id is ${id}.`,
-    ...(kind === 'cv' ? [`Type: ${category ?? 'none'}. Folder: ${folder ?? 'none'}. Tags: ${tags?.join(', ') || 'none'}. Layout: ${text_only ? 'none, since it\'s only text' : (layout_name ?? 'none')}.${template ? ' It\'s a template.' : ''}`] : []),
+    ...(kind === 'cv' ? [`Type: ${category ?? 'none'}. Folder: ${folder ?? 'none'}. Tags: ${tags?.join(', ') || 'none'}. Layout: ${text_only ? `none, since it's ${purpose === 'email' ? 'an email' : 'only text'}` : (layout_name ?? 'none')}.${template ? ' It\'s a template.' : ''}`] : []),
     ...(kind === 'layout' ? [used_by?.length ? `${used_by.length} CVs use it, and a change to it changes all of them: ${used_by.join(', ')}. To change it, say cvs_affected: ${used_by.length}.` : 'No CV uses it.'] : []),
     ...(sent ? ["It was sent to someone, so it's locked and never changes. If the request needs it different, duplicate it and change the copy."] : []),
     ...(deleted ? ["It's deleted, so it can't be changed. Only a person can bring it back."] : []),
@@ -128,12 +129,12 @@ export const begun = (request: string, isHeld: boolean) =>
 
 /** What the tools reach for each task, and what only a person can do. */
 const REACHES: [Task[], string][] = [
-  [['post', 'cv', 'site', 'job search', 'other'], `- CVs, cover letters, their layouts and the games' pages: right away, for a request. You can also make, copy, rename and delete them. Some of it waits for the person's OK first, and the tool says so. Each change shows on the panel's Changes page, where the person can revert it.`],
+  [['post', 'cv', 'site', 'job search', 'other'], `- CVs, cover letters, emails, their layouts and the games' pages: right away, for a request. You can also make, copy, rename and delete them. Some of it waits for the person's OK first, and the tool says so. Each change shows on the panel's Changes page, where the person can revert it.`],
   [['post', 'cv', 'site', 'other'], `- The site's own texts, like the About page and the role pages, its colors, its tags, the order of the games and the ones in the header: the same way, with the kind "site". The picture behind the header changes with \`set_header_background\`, and the CVs people download with \`put_cv_on_site\`.`],
   [['post', 'site', 'other'], `- Pictures and clips: \`list_items\` with the kind "media" has the ones there are, \`create_item\` adds one that was attached to a request, and \`delete_item\` takes out one no game uses. One that was only sent in a chat doesn't get here: the person attaches it on the request's page in the panel.`],
   [['post', 'cv', 'site', 'job search', 'other'], `- The career files: with \`propose_edit\` or \`propose_file\`. Nothing changes until Roger publishes it. For something you change in the same task, give the request's id too, so both show together.`],
-  [['job search', 'other'], `- A job's CV, letter and answers: with the tools for that job, after \`open_job\`.
-- The jobs themselves: \`find_jobs\` finds them, \`add_job\` adds one, \`change_job_status\` moves one, and \`rate_jobs\` gives several their stars. They only ask: a job stays as it is until a person approves it on the Changes page. So say it waits for them, never that it's done.
+  [['job search', 'other'], `- A job's CV, letter, email and answers: with the tools for that job, after \`open_job\`.
+- The jobs themselves: \`find_jobs\` finds them, and \`add_job\` adds one, which is there right away. \`edit_job\` changes what one says, \`change_job_status\` moves one, and \`rate_jobs\` gives several their stars. Those three only ask: a job stays as it is until a person approves it on the Changes page. So say it waits for them, never that it's done.
 - What to write to a company about an application: \`open_application\`, then \`save_messages\`. It waits for a yes too, and the person sends it.`],
 ];
 export const changesFor = (task: Task) => `${REACHES.filter(([tasks]) => tasks.includes(task)).map(([, text]) => text).join('\n')}
@@ -153,8 +154,9 @@ It reaches the site only once a person publishes it. For a game's page, call \`s
   'job search': `- To draft applications: \`list_jobs\` has the ones the person picked, then \`open_job\`, which says how to go on. Only draft those, or one the person names here.
 - To rate the new jobs, many at once: \`unrated_jobs\`, then \`rate_jobs\`. The stars wait for a person's approval.
 - To write a follow-up, or a note to someone at the company: \`open_application\`, then \`save_messages\`. The person sends it.
-- To add a job, or to say that one was sent, answered or is over: \`add_job\` and \`change_job_status\`. Both wait for a person's approval.
-- To change a CV or a letter for no job in the panel: \`start_request\`.
+- To add a job: \`add_job\`, which needs no approval. When the person wants it rated or drafted too, go on with \`open_job\` and the id it gives, so all of it belongs to that job.
+- To change what a job says, or to say that it was sent, answered or is over: \`edit_job\` and \`change_job_status\`. Both wait for a person's approval.
+- To change a CV, a letter or an email for no job in the panel: \`start_request\`.
 - To find jobs, get ready for an interview or write an answer for a job that isn't in the panel: ${READ} Then answer here.`,
   other: `${READ} If it turns out to be about a game's page, a CV, the site or a job, call \`start\` again with that task.`,
 };

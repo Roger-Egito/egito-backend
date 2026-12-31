@@ -21,7 +21,7 @@ export interface DraftText {
   kind: 'cv' | 'answer';
   /** Its question, for an answer. */
   name: string;
-  slot: 'cv' | 'letter' | 'text' | null;
+  slot: 'cv' | 'letter' | 'text' | 'email' | null;
   content: string;
   steps: Step[];
 }
@@ -42,12 +42,24 @@ export interface Lesson {
   kept: number;
   total: number;
 }
+/** Why the Owner added a job, changed one, or asked for that, in their words. */
+export interface Reason {
+  id: string;
+  company: string;
+  title: string;
+  what: 'added' | 'edited' | 'asked';
+  changes: Record<string, { from: string | null; to: string | null }>;
+  why: string;
+}
 export interface Voice {
   /** The applications that were sent and not compared yet. Empty for anyone but the Owner. */
   toLearn(): Promise<Pick<Drafts, 'id' | 'company' | 'title'>[]>;
   drafts(job: string): Promise<Drafts>;
   lessons(): Promise<Lesson[]>;
   learned(job: string, kept: number, total: number): Promise<void>;
+  /** The ones their Claude didn't look at yet. Empty for anyone but the Owner. */
+  reasons(): Promise<Reason[]>;
+  reasonsLearned(ids: string[]): Promise<void>;
 }
 
 /** What the Owner changed in a text, from before to after. Someone else's changes split it, and are in none of them. */
@@ -82,7 +94,7 @@ export function keptOf(texts: DraftText[]): Pick<Lesson, 'kept' | 'total'> {
   return { kept, total };
 }
 
-const SLOT = { cv: 'The CV', letter: 'The cover letter', text: 'The letter as text' };
+const SLOT = { cv: 'The CV', letter: 'The cover letter', text: 'The letter as text', email: 'The email' };
 function textChanges(text: DraftText): string[] {
   const changes = ownChanges(text);
   if (!changes.length) return [];
@@ -129,11 +141,25 @@ export function compareText(all: Drafts[], left: number, lessons: Lesson[]): str
   ].join('\n\n');
 }
 
+const DID = { added: 'added it by hand', edited: 'changed it by hand', asked: 'asked Claude to change it' };
+/** What the Owner said about jobs, and how to make rules of it. It's never used before it's one. */
+export const reasonsText = (reasons: Reason[]) =>
+  [
+    `Why Roger added or changed these jobs, in their own words. These are not rules yet, so don't rate or draft anything by them.\n${reasons.map(({ id, title, company, what, changes, why }) => `- reason ${id}: ${title} at ${company}, where Roger ${DID[what]}${Object.keys(changes).length ? `:\n${Object.entries(changes).map(([field, { from, to }]) => `  ${field}: ${from || '(empty)'} -> ${to || '(empty)'}`).join('\n')}` : '.'}\n${quoted(why)}`).join('\n')}`,
+    `How to learn from it:
+1. Tell what holds for other jobs, like what Roger looks for, avoids or can't do, from what's only about that one job.
+2. Read the rules for the job search with \`read_files\`. START.md says which file has them.
+3. Propose what's missing there with \`propose_edit\`, all in one edit: a line for each, as something to do when rating or drafting, with Roger's reason. If a rule that's there says otherwise, propose changing that one. If nothing is new, propose nothing.
+4. Call \`finish_lessons\` with the ids of these reasons, also when they taught nothing.
+A rule only counts once Roger approved it and it was published.`,
+  ].join('\n\n');
+
 /** What `start` says first when there's something to learn. */
-export const toLearnText = (waiting: Pick<Drafts, 'company' | 'title'>[]) =>
-  waiting.length
+export const toLearnText = (waiting: Pick<Drafts, 'company' | 'title'>[], reasons: Reason[] = []) =>
+  (reasons.length ? `Roger said why about ${reasons.length} ${reasons.length === 1 ? 'job' : 'jobs'} that they added or changed, and nobody made rules of it yet. Once you're done with what they asked for, call \`compare_drafts\`, which has it. Don't go by it before Roger approves it as a rule.\n\n` : '') +
+  (waiting.length
     ? `Before you draft or write anything, call \`compare_drafts\`: Roger changed your drafts for ${waiting.slice(0, AT_ONCE).map(({ title, company }) => `${title} at ${company}`).join(', ')}${waiting.length > AT_ONCE ? ` and ${waiting.length - AT_ONCE} more` : ''} before sending, and that shows how to sound more like them. Skip it when you're only here to rate, find or move jobs.\n\n`
-    : '';
+    : '');
 
 /** For a request about an application by someone whose voice it isn't. */
 export function voiceText({ voice }: Pick<OpenRequest, 'voice'>): string[] {
@@ -152,28 +178,31 @@ export function addVoiceTools(server: McpServer, store: Voice) {
     'compare_drafts',
     {
       title: 'Compare first drafts with what was sent',
-      description: "Shows what Roger changed in your first drafts of an application until it was sent, and how to turn that into rules about how they sound. Use it when `start` says that some wait, or when Roger asks you to learn from their edits. It's only for the Owner's Claude.",
+      description: "Shows what Roger changed in your first drafts of an application until it was sent, and how to turn that into rules about how they sound. Also why Roger added or changed jobs, to turn into rules about which ones fit. Use it when `start` says that some wait, or when Roger asks you to learn from their edits. It's only for the Owner's Claude.",
       inputSchema: z.object({ job: z.uuid().optional().describe('Only this one, also when it was compared before or not sent yet. Without it, the ones that wait') }),
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
     async ({ job }) => {
       const waiting = job ? [] : await store.toLearn();
       const ids = job ? [job] : waiting.slice(0, AT_ONCE).map(({ id }) => id);
-      if (!ids.length) return reply('No application waits to be compared. One does once it was sent with changes that Roger made or asked for.');
+      const reasons = job ? [] : await store.reasons();
+      if (!ids.length) return reply(reasons.length ? reasonsText(reasons) : 'No application waits to be compared. One does once it was sent with changes that Roger made or asked for.');
       const [all, lessons] = await Promise.all([Promise.all(ids.map((id) => store.drafts(id))), store.lessons()]);
-      return reply(compareText(all, waiting.length - (job ? 0 : ids.length), lessons));
+      return reply([compareText(all, waiting.length - (job ? 0 : ids.length), lessons), ...(reasons.length ? [reasonsText(reasons)] : [])].join('\n\n'));
     },
   );
 
   server.registerTool(
     'finish_lessons',
     {
-      title: 'Say that an application was compared',
-      description: "Marks applications as compared, so they don't come up again. Call it after compare_drafts, once what they teach was proposed or there was nothing new. It changes no rule by itself.",
-      inputSchema: z.object({ jobs: z.array(z.uuid()).min(1).max(20) }),
+      title: 'Say that what was compared is done',
+      description: "Marks applications as compared, and Roger's reasons about jobs as read, so they don't come up again. Call it after compare_drafts, once what they teach was proposed or there was nothing new. It changes no rule by itself.",
+      inputSchema: z.object({ jobs: z.array(z.uuid()).max(20).default([]).describe('The applications that were compared'), reasons: z.array(z.uuid()).max(100).default([]).describe('The reasons that were read') }),
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
     },
-    async ({ jobs }) => {
+    async ({ jobs, reasons }) => {
+      if (!jobs.length && !reasons.length) throw new Error('Say which applications or reasons are done.');
+      if (reasons.length) await store.reasonsLearned(reasons);
       for (const job of jobs) {
         const { kept, total } = keptOf((await store.drafts(job)).texts);
         await store.learned(job, kept, total);

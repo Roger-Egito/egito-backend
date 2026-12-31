@@ -30,6 +30,10 @@ in the other.
 | `supabase/migrations/*_claude_one_answer.sql` | Requests about one answer to a job's form, and which applications to review in Changes |
 | `supabase/migrations/*_voice.sql` | Who edited an application by hand, and Claude's first drafts next to what was sent |
 | `supabase/migrations/*_job_proposals.sql` | What Claude wants to change about a job, which waits in Changes until a person approves it |
+| `supabase/migrations/*_job_add_and_edit.sql` | Adding and editing a job from the panel or by Claude, and the reasons a person gives |
+| `supabase/migrations/*_emails.sql` | Emails as a kind of document of their own |
+| `supabase/migrations/*_answers_live.sql` | Live typing, versions and comments on the answers to a job's form |
+| `supabase/migrations/*_context_editor.sql` | Saving a context file as it's typed, marking it ready, and comments on it |
 | `supabase/migrations/*_job_discovery.sql` | The job boards to read, what counts as a match, and the schedule that starts the reading |
 | `supabase/migrations/*_job_alerts.sql` | Who gets an email about new jobs, and what goes in the next one |
 | `supabase/migrations/*_job_rater*.sql` | When Claude rates the new jobs by itself, and that only 4 and 5 stars go out by email |
@@ -266,7 +270,8 @@ For a job on Greenhouse, `form.ts` gives Claude the form's own questions, in its
 so each answer can be copied into its field. `job_facts.board` finds the form of a studio that shows its jobs on
 its own site, and `job_search.details` keeps what every form asks for.
 
-Adding a job, moving it to another status, its fit, and its drafts being ready are only proposals
+Claude adds a job right to the list, so its rating and drafts have a job to be tied to. Changing what a job
+says, moving it to another status, its fit, and its drafts being ready are only proposals
 (`job_proposals`). The panel shows them right away, marked as waiting, and `jobs` changes once a person
 approves it in Changes. `rate_jobs` proposes the fit of many jobs at once, from the posts `unrated_jobs`
 gives, and `job_decide_many` approves them together. What the same Claude starts within 15 minutes of

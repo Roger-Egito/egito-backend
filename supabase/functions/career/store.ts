@@ -13,11 +13,11 @@ import { contentTypeOf } from '../portfolio/logic.ts';
 import type { Draft } from './draft.ts';
 import type { Row } from './games.ts';
 import type { AnswerNow, Application, FoundJobs, Jobs, PastAnswer, SavedAnswer, WaitingJob } from './jobs.ts';
-import type { Begun, DocumentText, Done, Drawn, Item, MadePdf, OpenRequest, Proposed, SentFile } from './requests.ts';
+import type { Begun, DocumentText, Drawn, Finished, Item, MadePdf, OpenRequest, SentFile } from './requests.ts';
 import type { ContextFile } from './rules.ts';
-import type { Proposal, Store } from './server.ts';
+import type { FileComment, Proposal, Store } from './server.ts';
 import { WAITS } from './texts.ts';
-import type { Drafts, Lesson, Voice } from './voice.ts';
+import type { Drafts, Lesson, Reason, Voice } from './voice.ts';
 
 /** What the database says when something needs a person's yes first. Its detail is what to ask for. */
 const NEEDS_OK = 'CLAUH';
@@ -44,6 +44,10 @@ export function databaseStore(asUser: SupabaseClient, admin: SupabaseClient, dra
     },
     async waiting(paths) {
       return rows<Proposal[]>(await asUser.from('context_proposals').select('id, path, content, revision, note, status, answer, returned_at, return_note, updated_at').eq('status', 'pending').in('path', paths));
+    },
+    async comments(paths) {
+      const all = rows<FileComment[]>(await asUser.from('context_notes').select('id, path, reply_to, body, quote, through_claude').in('path', paths).eq('done', false).order('created_at'));
+      return all.filter(({ reply_to }) => reply_to === null || all.some(({ id }) => id === reply_to));
     },
     async proposals(limit) {
       return rows<Proposal[]>(await asUser.from('context_proposals').select('id, path, revision, note, status, answer, request_ids, returned_at, return_note, updated_at').order('updated_at', { ascending: false }).limit(limit));
@@ -170,7 +174,7 @@ export function databaseStore(asUser: SupabaseClient, admin: SupabaseClient, dra
       await changed(request, await asUser.rpc('claude_answer', { request, comment, body }));
     },
     async finish(request, summary, outcome) {
-      return rows<{ done: Done[]; proposed: Proposed[]; is_for_job: boolean }>(await asUser.rpc('claude_finish', { request, summary, outcome }));
+      return rows<Finished>(await asUser.rpc('claude_finish', { request, summary, outcome }));
     },
     async sources(request) {
       return rows<string[]>(await asUser.rpc('claude_sources', { request }));
@@ -187,8 +191,11 @@ export function databaseStore(asUser: SupabaseClient, admin: SupabaseClient, dra
     async findJobs(words) {
       return rows<FoundJobs>(await asUser.rpc('claude_job_find', { words }));
     },
-    async addJob(job, why) {
-      return rows<{ id: string; status: string }[]>(await asUser.rpc('claude_job_add', { job, why }));
+    async addJob(job, why, request) {
+      return rows<Awaited<ReturnType<Jobs['addJob']>>>(await asUser.rpc('claude_job_add', { job, why, request }));
+    },
+    async editJob(job, fields, why) {
+      return rows<string>(await asUser.rpc('claude_job_edit', { job, fields, why }));
     },
     async moveJob({ job, status, note, sentOn, why }) {
       return rows<string>(await asUser.rpc('claude_job_status', { job, status, note, sent_on: sentOn, why }));
@@ -222,6 +229,12 @@ export function databaseStore(asUser: SupabaseClient, admin: SupabaseClient, dra
     },
     async lessons() {
       return rows<Lesson[]>(await asUser.rpc('claude_lessons', {}));
+    },
+    async reasons() {
+      return rows<Reason[]>(await asUser.rpc('claude_reasons', {}));
+    },
+    async reasonsLearned(ids) {
+      rows(await asUser.rpc('claude_reasons_learned', { ids }));
     },
     async learned(job, kept, total) {
       rows(await asUser.rpc('claude_learned', { job, kept, total }));

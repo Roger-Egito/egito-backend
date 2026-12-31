@@ -12,13 +12,14 @@ import { z } from 'zod';
 import { contentTypeOf, heroReady } from '../portfolio/logic.ts';
 import type { WordLists } from '../portfolio/words.ts';
 import type { Draft } from './draft.ts';
+import { emailWords } from './email.ts';
 import { changeSets, checkEdit, edit, type Edit, type Form, formOf, type Kind, wordsIn } from './edits.ts';
 import { factNotes } from './facts.ts';
 import { copyOf, coverOf, type Copy, Games, GAMES, imgOf, newPage, type NewRow, ownCoverOf, pageOf, pictureAt, type Row, slugFrom, TAGS, titleOf, type Value, withField, wrongFields } from './games.ts';
 import { focusText, MORE, type More } from './focus.ts';
 import { followUpText } from './followUp.ts';
 import { readForm } from './form.ts';
-import { isJob, jobParts, jobText } from './jobs.ts';
+import { addingText, isJob, jobParts, jobText } from './jobs.ts';
 import { backgroundOf, checkMade, folderOf, isMp4, mediaAt, mediaText, mediaOf, nameFrom, type Shown } from './media.ts';
 import { checkPage, tagsOf as pageTags } from './pages.ts';
 import type { Files } from './rules.ts';
@@ -72,9 +73,9 @@ export interface Item {
   own_files?: { path: string; object: string; size: number }[];
   /** A CV made for a job, which stays out of the Changes page. */
   for_job?: boolean;
-  /** What a CV or a layout is for: a cover letter is a "cv" with the purpose "letter". */
-  purpose?: 'cv' | 'letter' | null;
-  /** A letter that's only words, for an email or a form. */
+  /** What a CV or a layout is for: a cover letter is a "cv" with the purpose "letter", and an email with "email". */
+  purpose?: 'cv' | 'letter' | 'email' | null;
+  /** An email, or a letter that's only words, for a form. */
   text_only?: boolean;
 }
 
@@ -86,7 +87,7 @@ export interface Done {
   name: string;
   affects: string[];
   for_job: boolean;
-  purpose?: 'cv' | 'letter' | null;
+  purpose?: 'cv' | 'letter' | 'email' | null;
   reverted_at: string | null;
 }
 
@@ -95,6 +96,15 @@ export interface Proposed {
   id: string;
   path: string;
   status: 'pending' | 'approved' | 'declined' | 'withdrawn';
+}
+
+/** What claude_finish() answers: everything that was really done for the request. */
+export interface Finished {
+  done: Done[];
+  proposed: Proposed[];
+  is_for_job: boolean;
+  /** The job it's about. `is_new` when this request added it, and `waiting` is what it proposed about the job itself. */
+  job: { id: string; name: string; is_new: boolean; waiting: ('fit' | 'edit')[] } | null;
 }
 
 /** What claude_begin() answers: a request that a chat started, and whether it can't change anything until a person allows it. */
@@ -138,6 +148,10 @@ export interface OpenRequest extends Omit<Item, 'kind'> {
   had?: { kind: Kind | 'answer'; item: string; content: string; is_saved: boolean; is_reverted: boolean }[];
   /** Whose voice an application has to keep, and what the person who asks changed by hand that you didn't look at yet. Null when it's their own. */
   voice?: { of: string; edits: { item: string; name: string; before: string; after: string }[] } | null;
+  /** It's to add a job, which isn't there yet. */
+  adds_job?: boolean;
+  /** The career file it was asked on, by its path. */
+  context?: string | null;
   /** For a request about one answer to a job's form, that answer, which is all it can save. */
   answer_id?: string | null;
   /** What was said before, when the person answered back: Claude's answers have an outcome. */
@@ -150,7 +164,7 @@ interface Listed {
   status: string;
   sent: boolean;
   for_job: boolean;
-  purpose: 'cv' | 'letter';
+  purpose: 'cv' | 'letter' | 'email';
   text_only: boolean;
   category: string | null;
   folder: string | null;
@@ -165,7 +179,7 @@ export interface DocumentText {
   kind: 'cv' | 'layout';
   id: string;
   name: string;
-  purpose: 'cv' | 'letter' | null;
+  purpose: 'cv' | 'letter' | 'email' | null;
   for_job: boolean;
   used_by: string[];
   content: string;
@@ -247,7 +261,7 @@ export interface Requests {
   /** How the CVs that a save changed came out. */
   drawn(request: string, id: string): Promise<Drawn>;
   answer(request: string, comment: string, body: string): Promise<void>;
-  finish(request: string, summary: string, outcome: Outcome): Promise<{ done: Done[]; proposed: Proposed[]; is_for_job: boolean }>;
+  finish(request: string, summary: string, outcome: Outcome): Promise<Finished>;
   wordLists(): Promise<WordLists>;
   /** The texts that a claim about my work can come from. */
   sources(request: string): Promise<string[]>;
@@ -257,13 +271,14 @@ export interface Requests {
 const TRIES = 5;
 
 function shown(request: OpenRequest & { kind: Kind | null }): string {
-  const { kind, name, before } = request;
+  const { kind, name, before, context } = request;
   const item = kind === null ? null : ({ ...request, kind } as Item);
   return [
-    ...standing(request, item ? `, with ${nounOf(item)} "${name}" open` : ''),
+    ...standing(request, item ? `, with ${nounOf(item)} "${name}" open` : context ? `, with the career file ${context} open` : ''),
+    ...(context ? [`Read that file with \`read_files\`, which has the comments on it too, and change it with \`propose_edit\` and the id of this request. It waits for Roger to publish it. A comment is answered with \`answer_comment\`.`] : []),
     ...followUpText(request, (_, id) => (item?.id === id && item.content !== null ? { called: nounOf(item), content: item.content } : undefined)),
     ...voiceText(request),
-    `If you haven't yet in this conversation, call \`start\` with the task "${kind === 'post' || kind === 'site' ? kind : 'cv'}" now, then \`read_files\` for each project the change is about. Facts only come from there.`,
+    `If you haven't yet in this conversation, call \`start\` with the task "${kind === 'post' || kind === 'site' ? kind : context ? 'other' : 'cv'}" now, then \`read_files\` for each project the change is about. Facts only come from there.`,
     `Then do what's asked with these tools. The request can cover several CVs, layouts, games' pages and the site's settings: \`list_items\` and \`read_item\` find and show them. Texts change with \`save_edit\`, one paragraph or bullet point at a time, as soon as each is ready: the person watches it change in the panel. ${OPINION} ${SAVING} Change only what the request and the comments ask for. ${ENDING}`,
     ...(item ? [detailsText(item).join(' '), howTo(item), commentsText(item.comments)] : []),
     ...(item?.layout ? [`===== Its layout, only to read =====\n${item.layout}`] : []),
@@ -281,20 +296,28 @@ async function moreText(open: OpenRequest, more: More[]): Promise<string> {
   return more.flatMap((part) => (part === 'conversation' ? talk : part === 'all' ? [] : parts[part].length ? parts[part] : [NONE[part]!])).join('\n\n');
 }
 
+const ON_JOB = { fit: 'its rating', edit: 'changes to its details' };
+/** What became of the job itself. A new one needs no yes, and the rest does. */
+const aboutJob = ({ name, is_new, waiting }: NonNullable<Finished['job']>) => [
+  ...(is_new ? [`Added: the job ${name}. It's in the list on the Jobs page already, with nothing to approve.`] : []),
+  ...(waiting.length ? [`Proposed for ${is_new ? 'it' : `the job ${name}`}: ${waiting.map((what) => ON_JOB[what]).join(' and ')}. That waits in Changes, and counts once a person approves it.`] : []),
+];
+
 /** What to tell the person at the end, from what was really done and not from what Claude says it did. */
-function closing(request: string, { done: all, proposed, is_for_job }: { done: Done[]; proposed: Proposed[]; is_for_job: boolean }, outcome: Outcome): string {
+function closing(request: string, { done: all, proposed, is_for_job, job }: Finished, outcome: Outcome): string {
   const done = all.filter((action) => action.reverted_at === null);
   const isForJob = is_for_job || (done.length > 0 && done.every(({ kind, for_job }) => for_job || kind === 'answer'));
   const said = outcome === 'question' ? 'Your question' : 'Your answer';
   const items = [...new Map(done.filter(({ action }) => action !== 'delete').map((action) => [action.item, action])).values()];
+  const besides = [...(proposed.length ? [proposedText(proposed)] : []), ...(job ? aboutJob(job) : [])];
   return [
-    `Finished. ${said} is in the panel, ${isForJob ? "on the job's card in Changes and in the job's window on the Jobs page" : 'over the text and on the Changes page'}, until the person closes it.${outcome === 'blocked' || outcome === 'question' ? ' They can answer there, and that comes to you when they open the request again.' : ''}`,
-    ...(proposed.length ? [proposedText(proposed)] : []),
+    `Finished. ${said} is in the panel, ${job?.is_new && !done.length && outcome === 'done' ? "in the job's window on the Jobs page" : isForJob ? "on the job's card in Changes and in the job's window on the Jobs page" : 'over the text and on the Changes page'}, until the person closes it.${outcome === 'blocked' || outcome === 'question' ? ' They can answer there, and that comes to you when they open the request again.' : ''}`,
+    ...besides,
     done.length
-      ? `This is all that was saved for this request:\n${listed(done)}\nTell the person, in a few words of your own, what changed, that it's ${where(isForJob)} and waits there for them to review it. Don't say you did anything that isn't in that list. ${NOT_YET}`
-      : `Nothing was saved for this request${proposed.length ? ' besides that' : ', so nothing changed and nothing waits for a review'}. Tell the person exactly that${proposed.length ? '' : ', and why'}, in a few words of your own, with your answer if they asked what you think. Don't say or suggest that you changed anything.`,
+      ? `This is all that was ${besides.length ? 'written besides that' : 'saved for this request'}:\n${listed(done)}\nTell the person, in a few words of your own, what changed, that it's ${where(isForJob)} and waits there for them to review it. Don't say you did anything that isn't here. ${NOT_YET}`
+      : `Nothing was saved for this request${besides.length ? ' besides that' : ', so nothing changed and nothing waits for a review'}. Tell the person exactly that${besides.length ? '' : ', and why'}, in a few words of your own, with your answer if they asked what you think. Don't say or suggest that you changed anything${besides.length ? ' else' : ''}.`,
     `Give them ${done.length ? 'these links' : 'this link'}:`,
-    done.length ? `- Only what you changed, with buttons to revert it: ${PANEL}#/claude/${request}` : `- Your answer: ${PANEL}#/${is_for_job ? 'jobs' : 'changes'}`,
+    done.length ? `- Only what you changed, with buttons to revert it: ${PANEL}#/claude/${request}` : `- Your answer: ${PANEL}#/${job?.is_new ? `jobs?job=${job.id}` : is_for_job ? 'jobs' : 'changes'}`,
     ...items.flatMap(({ kind, item, name }) => (kind === 'answer' ? [] : [`- ${kind === 'site' ? settingOf(item).label : name}: ${editorOf(kind, item)}`])),
   ].join('\n');
 }
@@ -314,7 +337,7 @@ export function addRequestTools(server: McpServer, store: Requests & Files, draw
   const reply = (text: string) => ({ content: [{ type: 'text' as const, text }] });
   const request = z.uuid().describe('The id of the request: the one in the message that came from the panel, or the one start_request or open_job gave');
   const maybe = request.optional().describe('The id of the request, if one is open. Only looking doesn\'t need one');
-  const CV_OR_POST = '"cv" for a CV or a cover letter, "layout" for the look they share, "post" for a game\'s page';
+  const CV_OR_POST = '"cv" for a CV, a cover letter or an email, "layout" for the look they share, "post" for a game\'s page';
   const SETTING = '"site" for the site\'s own texts, colors, tags and lists of games';
   const kind = z.enum(['cv', 'layout', 'post']).describe(CV_OR_POST);
   const any = z.enum(['cv', 'layout', 'post', 'site', 'media']).describe(`${CV_OR_POST}, ${SETTING}, or "media" for the portfolio's pictures and clips`);
@@ -370,7 +393,7 @@ export function addRequestTools(server: McpServer, store: Requests & Files, draw
     const notes = text === null ? [] : [words.length ? `Words to avoid that are in the whole text: ${words.join(', ')}.` : 'Words to avoid: none in the whole text.'];
     if (kind === 'post' || kind === 'site') return notes.join('\n');
     if (isForJob && text !== null) {
-      const { added, older } = factNotes(before, text, await store.sources(request));
+      const { added, older } = kind === 'email' ? factNotes(emailWords(before), emailWords(text), await store.sources(request)) : factNotes(before, text, await store.sources(request));
       notes.push(...added, ...olderText(older));
     }
     let drawn = await store.drawn(request, id);
@@ -469,16 +492,17 @@ export function addRequestTools(server: McpServer, store: Requests & Files, draw
 
   /** What the details of a CV are called in the database. */
   const cvDetails = (details: Record<string, Value>, isNew = false) => {
-    const { type, folder, tags, template, layout, text_only, ...others } = details;
+    const { type, folder, tags, template, layout, text_only, email, ...others } = details;
     const wrong = Object.keys(others).map((field) => `"${field}" isn't a detail of a CV. There are: type, folder, tags, template, layout.`);
     if (text_only !== undefined && (typeof text_only !== 'boolean' || !isNew)) wrong.push('text_only is true or false, and only for a letter that\'s being made.');
+    if (email !== undefined && (typeof email !== 'boolean' || !isNew)) wrong.push("email is true or false, and only for one that's being made.");
     if (tags !== undefined && !(Array.isArray(tags) && tags.length <= 20)) wrong.push('tags is a list of up to 20 texts.');
     if (template !== undefined && typeof template !== 'boolean') wrong.push('template is true or false.');
     if (layout !== undefined && typeof layout !== 'string') wrong.push('layout is the id of a layout.');
     for (const [name, value] of Object.entries({ type, folder })) if (value !== undefined && value !== null && typeof value !== 'string') wrong.push(`${name} is a name, or null for none.`);
     refuse(wrong);
     return {
-      own: { ...(type === undefined ? {} : { category: type ?? '' }), ...(folder === undefined ? {} : { folder: folder ?? '' }), ...(tags === undefined ? {} : { tags }), ...(template === undefined ? {} : { template }), ...(text_only ? { text_only } : {}) },
+      own: { ...(type === undefined ? {} : { category: type ?? '' }), ...(folder === undefined ? {} : { folder: folder ?? '' }), ...(tags === undefined ? {} : { tags }), ...(template === undefined ? {} : { template }), ...(text_only ? { text_only } : {}), ...(email ? { email } : {}) },
       layout: layout as string | undefined,
     };
   };
@@ -513,7 +537,7 @@ export function addRequestTools(server: McpServer, store: Requests & Files, draw
         const items = await Promise.all(texts.map(async ({ kind, item }) => whole(await store.read(request, kind, item))));
         return reply(await focusText(request, { ...open, about: open.about }, items, store));
       }
-      return reply(isJob(open) ? await jobText(request, open) : shown(await whole(open as OpenRequest & { kind: Kind | null })));
+      return reply(open.adds_job ? addingText(request, open) : isJob(open) ? await jobText(request, open) : shown(await whole(open as OpenRequest & { kind: Kind | null })));
     },
   );
 
@@ -521,7 +545,7 @@ export function addRequestTools(server: McpServer, store: Requests & Files, draw
     'list_items',
     {
       title: 'List the CVs, layouts, games, settings or pictures',
-      description: 'Lists all of one kind in the admin panel, cover letters among the CVs, with their ids and details, and the types, folders or tags they can have. The kind "site" has the site\'s own settings, like its texts and colors, and "media" every picture and clip by its path.',
+      description: 'Lists all of one kind in the admin panel, cover letters and emails among the CVs, with their ids and details, and the types, folders or tags they can have. The kind "site" has the site\'s own settings, like its texts and colors, and "media" every picture and clip by its path.',
       inputSchema: z.object({ request: maybe, kind: any }),
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
@@ -540,7 +564,7 @@ export function addRequestTools(server: McpServer, store: Requests & Files, draw
       }
       const { items, categories, folders } = await store.list(request, kind);
       const line = (item: Listed) =>
-        [`- ${item.name} (id ${item.id})`, ...(item.purpose === 'letter' ? [kind === 'layout' ? 'for cover letters' : item.text_only ? 'a cover letter as only text' : 'a cover letter'] : []), ...(kind === 'cv' ? [`type ${item.category ?? 'none'}`, `folder ${item.folder ?? 'none'}`, `layout ${item.layout_name ?? 'none'}`, ...(item.tags.length ? [`tags ${item.tags.join(' + ')}`] : []), ...(item.template ? ['a template'] : []), ...(item.for_job ? ['made for a job'] : [])] : [item.used_by.length ? `used by ${item.used_by.length} CVs: ${item.used_by.join(' + ')}` : 'used by no CV']), ...(item.status === 'archived' ? ['archived'] : []), ...(item.sent ? ['sent, so locked'] : [])].join(', ');
+        [`- ${item.name} (id ${item.id})`, ...(item.purpose === 'email' ? ['an email'] : item.purpose === 'letter' ? [kind === 'layout' ? 'for cover letters' : item.text_only ? 'a cover letter as only text' : 'a cover letter'] : []), ...(kind === 'cv' ? [`type ${item.category ?? 'none'}`, `folder ${item.folder ?? 'none'}`, `layout ${item.layout_name ?? 'none'}`, ...(item.tags.length ? [`tags ${item.tags.join(' + ')}`] : []), ...(item.template ? ['a template'] : []), ...(item.for_job ? ['made for a job'] : [])] : [item.used_by.length ? `used by ${item.used_by.length} CVs: ${item.used_by.join(' + ')}` : 'used by no CV']), ...(item.status === 'archived' ? ['archived'] : []), ...(item.sent ? ['sent, so locked'] : [])].join(', ');
       return reply([items.length ? items.map(line).join('\n') : 'There are none.', ...(kind === 'cv' ? [`Types: ${categories.join(', ')}. Folders: ${folders.join(', ')}.`] : [])].join('\n'));
     },
   );
@@ -601,14 +625,14 @@ export function addRequestTools(server: McpServer, store: Requests & Files, draw
   const name = z.string().trim().min(1).max(120);
   const details = z
     .record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.array(z.string()), z.null()]))
-    .describe('Of a CV: type and folder (their names, or null for none), tags (a list), template (true or false) and layout (the id of one). A cover letter is a CV made with a layout for letters, or with text_only true for one that is only words, for an email or a form. Of a game: the fields between the --- of its page, like img (its cover, by the path of a picture in the media of the portfolio, like snake/win.webp), tags, roles, startDate, summary or urlSteam, null to take one out. A layout has none');
+    .describe('Of a CV: type and folder (their names, or null for none), tags (a list), template (true or false) and layout (the id of one). A cover letter is a CV made with a layout for letters, or with text_only true for one that is only words, for a form. An email is a CV made with email true. Of a game: the fields between the --- of its page, like img (its cover, by the path of a picture in the media of the portfolio, like snake/win.webp), tags, roles, startDate, summary or urlSteam, null to take one out. A layout has none');
   const address = z.string().max(80).optional().describe("For a game: its address on the site, like hotel-77. Made from the name if it's left out");
 
   server.registerTool(
     'create_item',
     {
       title: 'Make a CV, a layout or a game, or add a picture or a clip',
-      description: 'Makes a new CV, cover letter, layout or game in the admin panel, only when the request asks for one. With the kind "media" it adds a picture or a clip that was attached to the request to the portfolio\'s media, and says its path to use. A layout for letters defines letter(), where one for CVs defines cv(). To start from one that exists, use duplicate_item. A game needs a cover that is already in the portfolio\'s media, and is only on the site once a person publishes it.',
+      description: 'Makes a new CV, cover letter, email, layout or game in the admin panel, only when the request asks for one. With the kind "media" it adds a picture or a clip that was attached to the request to the portfolio\'s media, and says its path to use. A layout for letters defines letter(), where one for CVs defines cv(). To start from one that exists, use duplicate_item. A game needs a cover that is already in the portfolio\'s media, and is only on the site once a person publishes it.',
       inputSchema: z.object({
         request,
         kind: z.enum(['cv', 'layout', 'post', 'media']).describe(`${CV_OR_POST}, or "media" for a picture or a clip that came with the request`),
@@ -639,7 +663,7 @@ export function addRequestTools(server: McpServer, store: Requests & Files, draw
       if (content === undefined) throw new Error('Nothing was made, because it has no content.');
       if (kind !== 'post') {
         const { own, layout } = cvDetails(details, true);
-        const form = formOf({ kind, text_only: own.text_only === true });
+        const form = formOf({ kind, text_only: own.text_only === true, purpose: own.email === true ? 'email' : null });
         const { stop } = checkEdit(form, '', content, lists);
         refuse(stop);
         const made = crypto.randomUUID();
@@ -822,7 +846,7 @@ export function addRequestTools(server: McpServer, store: Requests & Files, draw
     {
       title: 'Answer a comment',
       description: 'Answers an open comment on a text, to say what was done about it or to ask. It shows as written by Claude for the person. The person marks the comment as done.',
-      inputSchema: z.object({ request, comment: z.uuid().describe('The id open_request or read_item gives'), text: z.string().min(1).max(2000) }),
+      inputSchema: z.object({ request, comment: z.uuid().describe('The id open_request, read_item or read_files gives'), text: z.string().min(1).max(2000) }),
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
     },
     async ({ request, comment, text }) => {
