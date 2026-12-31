@@ -38,7 +38,7 @@ describe('the script', () => {
   test('sends one email to everyone', async () => {
     const { sent, fetch } = google();
     await sendAlert(alert(), { fetch });
-    expect(sent).toMatchObject([{ to: 'a@x.test,b@x.test', subject: '★★★★ Tester at Tidepool', name: 'Job alerts' }]);
+    expect(sent).toMatchObject([{ to: 'a@x.test,b@x.test', subject: '★★★★ Tester at Tidepool', name: 'Egito Job Alerts' }]);
   });
   test('sends nothing without its key, or before it has one', async () => {
     for (const [own, given] of [[KEY, 'cd'.repeat(32)], [KEY, null], [null, null], [null, undefined]] as const) {
