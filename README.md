@@ -31,7 +31,7 @@ in the other.
 | `supabase/migrations/*_voice.sql` | Who edited an application by hand, and Claude's first drafts next to what was sent |
 | `supabase/migrations/*_job_proposals.sql` | What Claude wants to change about a job, which waits in Changes until a person approves it |
 | `supabase/migrations/*_job_add_and_edit.sql` | Adding and editing a job from the panel or by Claude, and the reasons a person gives |
-| `supabase/migrations/*_emails.sql` | Emails as a kind of document of their own |
+| `supabase/migrations/*_emails.sql` | Emails as a kind of document of their own, and the older ones that were letters |
 | `supabase/migrations/*_answers_live.sql` | Live typing, versions and comments on the answers to a job's form |
 | `supabase/migrations/*_context_editor.sql` | Saving a context file as it's typed, marking it ready, and comments on it |
 | `supabase/migrations/*_job_discovery.sql` | The job boards to read, what counts as a match, and the schedule that starts the reading |

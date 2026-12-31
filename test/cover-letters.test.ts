@@ -107,3 +107,27 @@ describe('a letter that is only text', () => {
     expect((await doc(text.id)).frozen_at).not.toBeNull();
   });
 });
+
+test('the emails from before there were any become emails, and other letters stay letters', async () => {
+  const old = await freshDb({
+    of: '20270117000000_old_emails.sql',
+    run: async (at) => {
+      await at.query(`insert into auth.users (id, email) values ($1, 'o@x.com')`, [OWNER]);
+      await at.query(`insert into public.portfolio_members (user_id, role) values ($1, 'owner')`, [OWNER]);
+      await at.query(`select set_config('request.jwt.claim.sub', $1, false)`, [OWNER]);
+      await at.exec(`insert into public.cv_documents (kind, purpose, is_text, name, content) values
+        ('cv', 'letter', true, 'An email', E'Subject: Hello\n\nHi team'), ('cv', 'letter', true, 'For a form', 'Hi team'), ('cv', 'letter', true, 'Sent', E'Subject: Hello\n\nHi');
+        select public.cv_freeze(id, 1, 'A studio') from public.cv_documents where name = 'Sent'`);
+    },
+  });
+  try {
+    const { rows } = await old.query('select name, purpose, content, version, updated_by from public.cv_documents order by name');
+    expect(rows).toEqual([
+      { name: 'An email', purpose: 'email', content: 'To: \nCc: \nAttachments: \nSubject: Hello\n\nHi team', version: 2, updated_by: OWNER },
+      { name: 'For a form', purpose: 'letter', content: 'Hi team', version: 1, updated_by: OWNER },
+      { name: 'Sent', purpose: 'letter', content: 'Subject: Hello\n\nHi', version: 1, updated_by: OWNER },
+    ]);
+  } finally {
+    await old.close();
+  }
+});
