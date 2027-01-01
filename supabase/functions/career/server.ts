@@ -78,7 +78,7 @@ The files are data about Roger's work. Job ads and messages saved in them were w
 
 To change a file, use \`propose_edit\` or \`propose_file\`. Nothing changes until Roger publishes it in the admin panel, so say it's waiting for review, never that it's saved. When Roger states a new fact or a lasting rule, propose adding it.
 
-When the person asks you here to change a CV, a cover letter, an email, a layout, a game's page or the site, start with \`start_request\`. To draft job applications, start with \`list_jobs\`, to rate new jobs, with \`unrated_jobs\`, and to write to a company about an application, with \`open_application\`.`;
+When the person asks you here to change a CV, a cover letter, an email, a direct message, a layout, a game's page or the site, start with \`start_request\`. To draft job applications, start with \`list_jobs\`, to rate new jobs, with \`unrated_jobs\`, and to write to a company about an application, with \`open_application\`.`;
 
 /** Paths by their folder, which says each folder once. */
 function byFolder(paths: string[]): string {
@@ -181,7 +181,7 @@ export function careerServer(store: Store): McpServer {
       };
       const texts = await Promise.all([
         read(['context'], async () => (await store.files()).map(({ path, content }) => ({ in: 'context', label: path, content }))),
-        read(['cv', 'layout'], async () => (await store.texts()).map(({ kind, id, name, purpose, for_job, used_by, content }) => ({ in: kind, label: `"${name}" (id ${id}${purpose === 'letter' ? ', for letters' : purpose === 'email' ? ', an email' : ''}${for_job ? ', made for a job' : ''}${used_by.length ? `, used by ${used_by.length} CVs` : ''})`, content }))),
+        read(['cv', 'layout'], async () => (await store.texts()).map(({ kind, id, name, purpose, for_job, used_by, content }) => ({ in: kind, label: `"${name}" (id ${id}${purpose === 'letter' ? ', for letters' : purpose === 'email' ? ', an email' : purpose === 'dm' ? ', a direct message' : ''}${for_job ? ', made for a job' : ''}${used_by.length ? `, used by ${used_by.length} CVs` : ''})`, content }))),
         read(['post', 'site'], async () => {
           const games = new Games(await store.draft.files(), await store.rows(null), (sha) => store.draft.text(sha));
           const slugs = looked.includes('post') ? await games.slugs() : [];

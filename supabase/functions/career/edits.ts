@@ -22,9 +22,11 @@ export const expected_count = z.int().min(1).optional().describe('Only to change
 export const edit = z.object({ old_text: z.string().min(1).describe('Exact text that is there once, no longer than it has to be'), new_text: z.string(), expected_count });
 
 export type Kind = 'cv' | 'layout' | 'post' | 'site';
-/** What a text is to the checks. A cover letter and an email are a "cv" everywhere else, and a letter has a page of its own or is only text. */
-export type Form = Kind | 'letter' | 'text' | 'email';
-export const formOf = ({ kind, purpose, text_only }: { kind: Kind; purpose?: string | null; text_only?: boolean }): Form => (purpose === 'email' ? 'email' : text_only ? 'text' : kind === 'cv' && purpose === 'letter' ? 'letter' : kind);
+/** What a text is to the checks. A cover letter, an email and a direct message are a "cv" everywhere else, and a letter has a page of its own or is only text. */
+export type Form = Kind | 'letter' | 'text' | 'email' | 'dm';
+/** The ones that are plain words, with no code in them. */
+const isWords = (kind: Form) => kind === 'text' || kind === 'email' || kind === 'dm';
+export const formOf = ({ kind, purpose, text_only }: { kind: Kind; purpose?: string | null; text_only?: boolean }): Form => (purpose === 'email' || purpose === 'dm' ? purpose : text_only ? 'text' : kind === 'cv' && purpose === 'letter' ? 'letter' : kind);
 
 const lines = (text: string) => text.replace(/\r\n?/g, '\n');
 
@@ -79,7 +81,7 @@ const found = (text: string, words: string[]) => words.flatMap((word) => (text.m
 /** The parts of a text that are about a company: a CV's projects and jobs that name it, a letter's paragraphs and bullets, or a whole page that does. */
 function aboutCompany(kind: Form, text: string, called: string[]): string {
   const names = called.map(wordPattern);
-  const parts = kind === 'post' ? [text] : kind === 'letter' || kind === 'text' || kind === 'email' || kind === 'site' ? text.split('\n') : text.split(/^(?=#(?:project|job)\(|=+ )/m).filter((part) => /^#(project|job)\(/.test(part));
+  const parts = kind === 'post' ? [text] : kind === 'letter' || isWords(kind) || kind === 'site' ? text.split('\n') : text.split(/^(?=#(?:project|job)\(|=+ )/m).filter((part) => /^#(project|job)\(/.test(part));
   return parts.filter((part) => names.some((name) => part.search(name) >= 0)).join('\n');
 }
 
@@ -160,7 +162,7 @@ export function checkEdit(kind: Form, before: string, after: string, lists: Word
   for (const word of new Set(added(found(before, lists.never), found(after, lists.never)))) stop.push(`"${word}" has to stay private. Leave it out, and don't hint at it.`);
   if (dashesIn(kind, after) > dashesIn(kind, before)) stop.push('It adds a long dash. Rewrite the sentence without one.');
   if (kind === 'email' && (!before || !emailProblems(before).length)) stop.push(...emailProblems(after));
-  if (kind !== 'post' && kind !== 'site' && kind !== 'text' && kind !== 'email' && openBrackets(after) && !openBrackets(before)) stop.push(`A bracket doesn't pair up in the code: ${openBrackets(after)}`);
+  if (kind !== 'post' && kind !== 'site' && !isWords(kind) && openBrackets(after) && !openBrackets(before)) stop.push(`A bracket doesn't pair up in the code: ${openBrackets(after)}`);
 
   for (const { name, aliases, words } of lists.companies) {
     const [was, is] = [before, after].map((text) => found(aboutCompany(kind, text, [name, ...aliases]), words));

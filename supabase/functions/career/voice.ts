@@ -21,7 +21,7 @@ export interface DraftText {
   kind: 'cv' | 'answer';
   /** Its question, for an answer. */
   name: string;
-  slot: 'cv' | 'letter' | 'text' | 'email' | null;
+  slot: 'cv' | 'letter' | 'text' | 'email' | 'dm' | null;
   content: string;
   steps: Step[];
 }
@@ -94,7 +94,7 @@ export function keptOf(texts: DraftText[]): Pick<Lesson, 'kept' | 'total'> {
   return { kept, total };
 }
 
-const SLOT = { cv: 'The CV', letter: 'The cover letter', text: 'The letter as text', email: 'The email' };
+const SLOT = { cv: 'The CV', letter: 'The cover letter', text: 'The letter as text', email: 'The email', dm: 'The direct message' };
 function textChanges(text: DraftText): string[] {
   const changes = ownChanges(text);
   if (!changes.length) return [];

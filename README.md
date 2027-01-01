@@ -35,6 +35,7 @@ in the other.
 | `supabase/migrations/*_answers_live.sql` | Live typing, versions and comments on the answers to a job's form |
 | `supabase/migrations/*_context_editor.sql` | Saving a context file as it's typed, marking it ready, and comments on it |
 | `supabase/migrations/*_job_discovery.sql` | The job boards to read, what counts as a match, and the schedule that starts the reading |
+| `supabase/migrations/*_direct_messages.sql` | Direct messages with their conversation, and documents that go with a job on another day than the application |
 | `supabase/migrations/*_job_alerts.sql` | Who gets an email about new jobs, and what goes in the next one |
 | `supabase/migrations/*_job_rater*.sql` | When Claude rates the new jobs by itself, and that only 4 and 5 stars go out by email |
 | `supabase/migrations/*_linkedin_alerts.sql` | When LinkedIn's own alert emails are read, and what came of it |
